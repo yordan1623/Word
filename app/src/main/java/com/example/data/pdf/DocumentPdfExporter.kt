@@ -1,0 +1,852 @@
+package com.example.data.pdf
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
+import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.LeadingMarginSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StrikethroughSpan
+import android.text.style.StyleSpan
+import android.text.style.SubscriptSpan
+import android.text.style.SuperscriptSpan
+import android.text.style.UnderlineSpan
+import androidx.core.content.FileProvider
+import androidx.core.content.res.ResourcesCompat
+import com.example.R
+import com.example.domain.model.DividerBlock
+import com.example.domain.model.DocumentModel
+import com.example.domain.model.ListStyleType
+import com.example.domain.model.PageBreakBlock
+import com.example.domain.model.PageOrientation
+import com.example.domain.model.PageSizePreset
+import com.example.domain.model.ParagraphBlock
+import com.example.domain.model.ParagraphStyleType
+import com.example.domain.model.TableBlock
+import com.example.domain.model.TableBorderLineType
+import com.example.domain.model.TableBorderStyle
+import com.example.domain.model.TextAlignment
+import com.example.domain.model.TextScript
+import com.example.ui.theme.DocumentFonts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+enum class PdfMarginOption(val labelEs: String) {
+    DOCUMENT("Del documento"),
+    NARROW("Estrechos"),
+    NORMAL("Normales"),
+    WIDE("Amplios")
+}
+
+data class PdfExportOptions(
+    val headerText: String = "",
+    val footerText: String = "WordStudio · Documento",
+    val showHeader: Boolean = true,
+    val showFooter: Boolean = true,
+    val showPageNumbers: Boolean = true,
+    val marginOption: PdfMarginOption = PdfMarginOption.DOCUMENT,
+    val includePageBackground: Boolean = true
+)
+
+data class GeneratedPdfResult(
+    val file: File,
+    val pageCount: Int,
+    val fileSizeBytes: Long
+)
+
+private data class PdfMarginsPt(
+    val left: Float,
+    val right: Float,
+    val top: Float,
+    val bottom: Float
+)
+
+private sealed interface PdfDrawItem {
+    val heightPt: Float
+
+    data class ParagraphItem(
+        val layout: StaticLayout,
+        val offsetX: Float,
+        val spaceBefore: Float,
+        val spaceAfter: Float,
+        val isQuote: Boolean,
+        val quoteAccentColor: Int,
+        val listMarker: String?,
+        val markerPaint: TextPaint,
+        val markerX: Float
+    ) : PdfDrawItem {
+        override val heightPt: Float
+            get() = spaceBefore + layout.height + spaceAfter
+    }
+
+    data class TableItem(
+        val table: TableBlock,
+        val captionLayout: StaticLayout?,
+        val colWidths: List<Float>,
+        val rowHeights: List<Float>,
+        val totalWidth: Float
+    ) : PdfDrawItem {
+        override val heightPt: Float
+            get() = (captionLayout?.height?.plus(6f) ?: 0f) + rowHeights.sum() + 14f
+    }
+
+    data class DividerItem(
+        val color: Int
+    ) : PdfDrawItem {
+        override val heightPt: Float = 18f
+    }
+}
+
+/**
+ * Native Android PDF generation, automatic pagination, live PdfRenderer preview,
+ * PrintManager integration, and zero-permission FileProvider / SAF export engine.
+ */
+object DocumentPdfExporter {
+
+    suspend fun generatePdf(
+        context: Context,
+        document: DocumentModel,
+        options: PdfExportOptions
+    ): GeneratedPdfResult = withContext(Dispatchers.IO) {
+        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val safeBaseName = document.title
+            .removeSuffix(".docx")
+            .replace(Regex("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ._-]"), "_")
+            .ifBlank { "Documento" }
+        val pdfFile = File(exportDir, "${safeBaseName}.pdf")
+
+        val setup = document.pageSetup
+        val (baseW, baseH) = when (setup.pageSize) {
+            PageSizePreset.LETTER -> 612 to 792
+            PageSizePreset.A4 -> 595 to 842
+            PageSizePreset.LEGAL -> 612 to 1008
+        }
+        val pageWidth = if (setup.orientation == PageOrientation.LANDSCAPE) baseH else baseW
+        val pageHeight = if (setup.orientation == PageOrientation.LANDSCAPE) baseW else baseH
+
+        val margins = resolveMarginsPt(document, options.marginOption)
+        val headerBandPt = if (options.showHeader && options.headerText.isNotBlank()) 24f else 0f
+        val footerBandPt = if (options.showFooter || options.showPageNumbers) 24f else 0f
+
+        val contentLeft = margins.left
+        val contentTop = margins.top + headerBandPt
+        val contentWidth = (pageWidth - margins.left - margins.right).coerceAtLeast(180f)
+        val contentMaxY = (pageHeight - margins.bottom - footerBandPt).coerceAtLeast(contentTop + 120f)
+        val contentHeightBudget = contentMaxY - contentTop
+
+        val typefaces = loadBundledTypefaces(context)
+        val quoteColorInt = setup.themePreset.primaryHeadingArgb.toInt()
+        val dividerColorInt = android.graphics.Color.argb(
+            110,
+            android.graphics.Color.red(quoteColorInt),
+            android.graphics.Color.green(quoteColorInt),
+            android.graphics.Color.blue(quoteColorInt)
+        )
+
+        // Pass 1: Measure every block & partition into exact PDF pages so we know totalPages up front
+        val pages = mutableListOf<MutableList<PdfDrawItem>>()
+        var currentPageItems = mutableListOf<PdfDrawItem>()
+        var usedHeight = 0f
+        var numberedCounter = 0
+
+        for (block in document.blocks) {
+            when (block) {
+                is PageBreakBlock -> {
+                    pages.add(currentPageItems)
+                    currentPageItems = mutableListOf()
+                    usedHeight = 0f
+                }
+                is ParagraphBlock -> {
+                    val listMarker = when (block.listType) {
+                        ListStyleType.BULLET -> "•"
+                        ListStyleType.NUMBERED -> {
+                            numberedCounter++
+                            "$numberedCounter."
+                        }
+                        ListStyleType.NONE -> {
+                            numberedCounter = 0
+                            null
+                        }
+                    }
+                    val item = buildParagraphItem(
+                        paragraph = block,
+                        contentWidth = contentWidth,
+                        listMarker = listMarker,
+                        quoteAccentColor = quoteColorInt,
+                        typefaces = typefaces
+                    )
+                    if (currentPageItems.isNotEmpty() && usedHeight + item.heightPt > contentHeightBudget) {
+                        pages.add(currentPageItems)
+                        currentPageItems = mutableListOf()
+                        usedHeight = 0f
+                    }
+                    currentPageItems.add(item)
+                    usedHeight += item.heightPt
+                }
+                is TableBlock -> {
+                    numberedCounter = 0
+                    val item = buildTableItem(
+                        table = block,
+                        contentWidth = contentWidth,
+                        themeFont = setup.themePreset.fontFamily,
+                        typefaces = typefaces
+                    )
+                    if (currentPageItems.isNotEmpty() && usedHeight + item.heightPt > contentHeightBudget) {
+                        pages.add(currentPageItems)
+                        currentPageItems = mutableListOf()
+                        usedHeight = 0f
+                    }
+                    currentPageItems.add(item)
+                    usedHeight += item.heightPt
+                }
+                is DividerBlock -> {
+                    numberedCounter = 0
+                    val item = PdfDrawItem.DividerItem(dividerColorInt)
+                    if (currentPageItems.isNotEmpty() && usedHeight + item.heightPt > contentHeightBudget) {
+                        pages.add(currentPageItems)
+                        currentPageItems = mutableListOf()
+                        usedHeight = 0f
+                    }
+                    currentPageItems.add(item)
+                    usedHeight += item.heightPt
+                }
+            }
+        }
+
+        if (currentPageItems.isNotEmpty() || pages.isEmpty()) {
+            pages.add(currentPageItems)
+        }
+
+        // Pass 2: Render each page into Android PdfDocument
+        val pdfDocument = PdfDocument()
+        val totalPages = pages.size
+        val headerFooterTypeface = typefaces[setup.themePreset.fontFamily] ?: Typeface.SANS_SERIF
+
+        try {
+            pages.forEachIndexed { pageIndex, items ->
+                val pageNumber = pageIndex + 1
+                val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
+                val page = pdfDocument.startPage(pageInfo)
+                val canvas = page.canvas
+
+                // Page background color
+                val bgColor = if (options.includePageBackground) {
+                    setup.pageBackgroundArgb.toInt()
+                } else {
+                    android.graphics.Color.WHITE
+                }
+                canvas.drawColor(bgColor)
+
+                // Optional Header
+                if (options.showHeader && options.headerText.isNotBlank()) {
+                    drawHeader(
+                        canvas = canvas,
+                        text = options.headerText,
+                        left = contentLeft,
+                        right = pageWidth - margins.right,
+                        baselineY = margins.top + 10f,
+                        typeface = headerFooterTypeface
+                    )
+                }
+
+                // Draw page body blocks
+                var cursorY = contentTop
+                for (item in items) {
+                    when (item) {
+                        is PdfDrawItem.ParagraphItem -> {
+                            cursorY += item.spaceBefore
+                            if (item.isQuote) {
+                                val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = item.quoteAccentColor
+                                    style = Paint.Style.FILL
+                                }
+                                canvas.drawRoundRect(
+                                    RectF(
+                                        contentLeft + item.offsetX - 8f,
+                                        cursorY + 2f,
+                                        contentLeft + item.offsetX - 5f,
+                                        cursorY + item.layout.height - 2f
+                                    ),
+                                    2f,
+                                    2f,
+                                    barPaint
+                                )
+                            }
+                            if (item.listMarker != null) {
+                                val baseline = item.layout.getLineBaseline(0).toFloat()
+                                canvas.drawText(
+                                    item.listMarker,
+                                    contentLeft + item.markerX,
+                                    cursorY + baseline,
+                                    item.markerPaint
+                                )
+                            }
+                            canvas.save()
+                            canvas.translate(contentLeft + item.offsetX, cursorY)
+                            item.layout.draw(canvas)
+                            canvas.restore()
+                            cursorY += item.layout.height + item.spaceAfter
+                        }
+                        is PdfDrawItem.TableItem -> {
+                            drawTable(
+                                canvas = canvas,
+                                item = item,
+                                left = contentLeft,
+                                top = cursorY,
+                                themeFont = setup.themePreset.fontFamily,
+                                typefaces = typefaces
+                            )
+                            cursorY += item.heightPt
+                        }
+                        is PdfDrawItem.DividerItem -> {
+                            val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                color = item.color
+                                strokeWidth = 1f
+                            }
+                            val midY = cursorY + item.heightPt / 2f
+                            canvas.drawLine(contentLeft, midY, contentLeft + contentWidth, midY, linePaint)
+                            cursorY += item.heightPt
+                        }
+                    }
+                }
+
+                // Optional Footer & Page Numbers
+                if (options.showFooter || options.showPageNumbers) {
+                    drawFooter(
+                        canvas = canvas,
+                        footerText = if (options.showFooter) options.footerText else "",
+                        pageLabel = if (options.showPageNumbers) "Página $pageNumber de $totalPages" else "",
+                        left = contentLeft,
+                        right = pageWidth - margins.right,
+                        baselineY = pageHeight - margins.bottom + 14f,
+                        typeface = headerFooterTypeface
+                    )
+                }
+
+                pdfDocument.finishPage(page)
+            }
+
+            FileOutputStream(pdfFile).use { out ->
+                pdfDocument.writeTo(out)
+            }
+        } finally {
+            pdfDocument.close()
+        }
+
+        GeneratedPdfResult(
+            file = pdfFile,
+            pageCount = totalPages,
+            fileSizeBytes = pdfFile.length()
+        )
+    }
+
+    /**
+     * Renders actual PDF pages to Bitmaps using native Android PdfRenderer for authentic Print Preview.
+     */
+    suspend fun renderPreviewBitmaps(
+        pdfFile: File,
+        targetWidthPx: Int = 900
+    ): List<Bitmap> = withContext(Dispatchers.IO) {
+        if (!pdfFile.exists()) return@withContext emptyList()
+        val bitmaps = mutableListOf<Bitmap>()
+        ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
+                for (i in 0 until renderer.pageCount) {
+                    renderer.openPage(i).use { page ->
+                        val scale = targetWidthPx.toFloat() / page.width.coerceAtLeast(1)
+                        val bmpWidth = targetWidthPx.coerceIn(320, 1400)
+                        val bmpHeight = (page.height * scale).roundToInt().coerceIn(320, 2200)
+                        val bitmap = Bitmap.createBitmap(bmpWidth, bmpHeight, Bitmap.Config.ARGB_8888)
+                        bitmap.eraseColor(android.graphics.Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        bitmaps.add(bitmap)
+                    }
+                }
+            }
+        }
+        bitmaps
+    }
+
+    suspend fun copyPdfToUri(context: Context, pdfFile: File, destinationUri: Uri): Boolean =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openOutputStream(destinationUri)?.use { output ->
+                    FileInputStream(pdfFile).use { input ->
+                        input.copyTo(output)
+                    }
+                } != null
+            }.getOrDefault(false)
+        }
+
+    fun sharePdfFile(context: Context, pdfFile: File, title: String) {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            pdfFile
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Compartir PDF"))
+    }
+
+    fun printPdfDocument(context: Context, pdfFile: File, jobName: String) {
+        val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+        val adapter = object : PrintDocumentAdapter() {
+            override fun onLayout(
+                oldAttributes: PrintAttributes?,
+                newAttributes: PrintAttributes?,
+                cancellationSignal: CancellationSignal?,
+                callback: LayoutResultCallback,
+                extras: Bundle?
+            ) {
+                if (cancellationSignal?.isCanceled == true) {
+                    callback.onLayoutCancelled()
+                    return
+                }
+                val info = PrintDocumentInfo.Builder(pdfFile.name)
+                    .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                    .setPageCount(PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+                    .build()
+                callback.onLayoutFinished(info, true)
+            }
+
+            override fun onWrite(
+                pages: Array<out PageRange>?,
+                destination: ParcelFileDescriptor,
+                cancellationSignal: CancellationSignal?,
+                callback: WriteResultCallback
+            ) {
+                runCatching {
+                    FileInputStream(pdfFile).use { input ->
+                        FileOutputStream(destination.fileDescriptor).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                }.onSuccess {
+                    callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                }.onFailure { err ->
+                    callback.onWriteFailed(err.localizedMessage)
+                }
+            }
+        }
+        printManager.print(jobName, adapter, PrintAttributes.Builder().build())
+    }
+
+    private fun resolveMarginsPt(document: DocumentModel, option: PdfMarginOption): PdfMarginsPt {
+        val setup = document.pageSetup
+        return when (option) {
+            PdfMarginOption.DOCUMENT -> PdfMarginsPt(
+                left = (setup.resolvedLeftMarginDp * 1.45f).coerceIn(28f, 108f),
+                right = (setup.resolvedRightMarginDp * 1.45f).coerceIn(28f, 108f),
+                top = (setup.resolvedTopMarginDp * 1.45f).coerceIn(30f, 108f),
+                bottom = (setup.resolvedBottomMarginDp * 1.45f).coerceIn(30f, 108f)
+            )
+            PdfMarginOption.NARROW -> PdfMarginsPt(32f, 32f, 36f, 36f)
+            PdfMarginOption.NORMAL -> PdfMarginsPt(56f, 56f, 56f, 56f)
+            PdfMarginOption.WIDE -> PdfMarginsPt(82f, 82f, 70f, 70f)
+        }
+    }
+
+    private fun loadBundledTypefaces(context: Context): Map<String, Typeface> = mapOf(
+        DocumentFonts.CALIBRI to (runCatching { ResourcesCompat.getFont(context, R.font.carlito) }.getOrNull() ?: Typeface.SANS_SERIF),
+        DocumentFonts.INTER to (runCatching { ResourcesCompat.getFont(context, R.font.inter) }.getOrNull() ?: Typeface.SANS_SERIF),
+        DocumentFonts.MERRIWEATHER to (runCatching { ResourcesCompat.getFont(context, R.font.merriweather) }.getOrNull() ?: Typeface.SERIF),
+        DocumentFonts.LORA to (runCatching { ResourcesCompat.getFont(context, R.font.lora) }.getOrNull() ?: Typeface.SERIF),
+        DocumentFonts.MONO to (runCatching { ResourcesCompat.getFont(context, R.font.roboto_mono) }.getOrNull() ?: Typeface.MONOSPACE),
+        DocumentFonts.JETBRAINS_MONO to (runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull() ?: Typeface.MONOSPACE)
+    )
+
+    private fun buildParagraphItem(
+        paragraph: ParagraphBlock,
+        contentWidth: Float,
+        listMarker: String?,
+        quoteAccentColor: Int,
+        typefaces: Map<String, Typeface>
+    ): PdfDrawItem.ParagraphItem {
+        val primaryFmt = paragraph.runs.firstOrNull()?.format
+        val baseTypeface = typefaces[primaryFmt?.fontFamily ?: DocumentFonts.CALIBRI] ?: Typeface.SANS_SERIF
+        val baseSizePt = primaryFmt?.fontSizePt ?: 12f
+        val basePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = baseTypeface
+            textSize = baseSizePt
+            color = primaryFmt?.textColorArgb?.toInt() ?: 0xFF1A1C20.toInt()
+            if (primaryFmt != null && primaryFmt.letterSpacingSp != 0f) {
+                letterSpacing = (primaryFmt.letterSpacingSp / baseSizePt).coerceIn(-0.08f, 0.4f)
+            }
+        }
+
+        val totalLeftIndentPt = (paragraph.indentLevel * 18f) + paragraph.leftIndentDp
+        val firstLinePt = paragraph.firstLineIndentDp
+        val listExtraPt = if (listMarker != null) 16f else 0f
+        val quoteExtraPt = if (paragraph.styleType == ParagraphStyleType.QUOTE) 10f else 0f
+
+        val boxStartPt = (if (firstLinePt < 0f) totalLeftIndentPt + firstLinePt else totalLeftIndentPt)
+            .coerceAtLeast(0f) + listExtraPt + quoteExtraPt
+        val boxEndPt = paragraph.rightIndentDp.coerceAtLeast(0f)
+        val layoutWidth = (contentWidth - boxStartPt - boxEndPt).roundToInt().coerceAtLeast(100)
+
+        val ssb = SpannableStringBuilder()
+        if (paragraph.plainText.isEmpty()) {
+            ssb.append(" ")
+        } else {
+            for (run in paragraph.runs) {
+                val start = ssb.length
+                ssb.append(run.text)
+                val end = ssb.length
+                if (end <= start) continue
+                val fmt = run.format
+                val styleBits = when {
+                    fmt.isBold && fmt.isItalic -> Typeface.BOLD_ITALIC
+                    fmt.isBold -> Typeface.BOLD
+                    fmt.isItalic -> Typeface.ITALIC
+                    else -> Typeface.NORMAL
+                }
+                if (styleBits != Typeface.NORMAL) {
+                    ssb.setSpan(StyleSpan(styleBits), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                if (fmt.isUnderline) {
+                    ssb.setSpan(UnderlineSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                if (fmt.isStrikethrough) {
+                    ssb.setSpan(StrikethroughSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                ssb.setSpan(
+                    AbsoluteSizeSpan(fmt.fontSizePt.roundToInt(), false),
+                    start,
+                    end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                ssb.setSpan(
+                    ForegroundColorSpan(fmt.textColorArgb.toInt()),
+                    start,
+                    end,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                fmt.highlightColorArgb?.let { hl ->
+                    ssb.setSpan(BackgroundColorSpan(hl.toInt()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                when (fmt.script) {
+                    TextScript.SUBSCRIPT -> {
+                        ssb.setSpan(SubscriptSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        ssb.setSpan(RelativeSizeSpan(0.75f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                    TextScript.SUPERSCRIPT -> {
+                        ssb.setSpan(SuperscriptSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        ssb.setSpan(RelativeSizeSpan(0.75f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                    TextScript.NONE -> Unit
+                }
+            }
+        }
+
+        if (firstLinePt != 0f && ssb.isNotEmpty()) {
+            val firstMargin = if (firstLinePt > 0f) firstLinePt.roundToInt() else 0
+            val restMargin = if (firstLinePt < 0f) (-firstLinePt).roundToInt() else 0
+            ssb.setSpan(
+                LeadingMarginSpan.Standard(firstMargin, restMargin),
+                0,
+                ssb.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+
+        val alignment = when (paragraph.alignment) {
+            TextAlignment.LEFT, TextAlignment.JUSTIFY -> Layout.Alignment.ALIGN_NORMAL
+            TextAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
+            TextAlignment.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+        }
+
+        val staticLayout = StaticLayout.Builder
+            .obtain(ssb, 0, ssb.length, basePaint, layoutWidth)
+            .setAlignment(alignment)
+            .setLineSpacing(0f, paragraph.lineSpacing.coerceIn(0.9f, 2.5f))
+            .setIncludePad(false)
+            .build()
+
+        return PdfDrawItem.ParagraphItem(
+            layout = staticLayout,
+            offsetX = boxStartPt,
+            spaceBefore = paragraph.spaceBeforeDp,
+            spaceAfter = paragraph.spaceAfterDp.coerceAtLeast(4f),
+            isQuote = paragraph.styleType == ParagraphStyleType.QUOTE,
+            quoteAccentColor = quoteAccentColor,
+            listMarker = listMarker,
+            markerPaint = basePaint,
+            markerX = (boxStartPt - 14f).coerceAtLeast(0f)
+        )
+    }
+
+    private fun buildTableItem(
+        table: TableBlock,
+        contentWidth: Float,
+        themeFont: String,
+        typefaces: Map<String, Typeface>
+    ): PdfDrawItem.TableItem {
+        val colCount = table.columnCount.coerceAtLeast(1)
+        val weights = table.resolvedColumnWeights
+        val totalWeight = weights.sum().coerceAtLeast(1f)
+        val colWidths = weights.map { (it / totalWeight) * contentWidth }
+
+        val baseTypeface = typefaces[themeFont] ?: Typeface.SANS_SERIF
+        val captionLayout = if (table.caption.isNotBlank()) {
+            val capPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(baseTypeface, Typeface.BOLD)
+                textSize = 11f
+                color = 0xFF1A1C20.toInt()
+            }
+            StaticLayout.Builder
+                .obtain(table.caption, 0, table.caption.length, capPaint, contentWidth.roundToInt())
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .build()
+        } else null
+
+        val padH = table.cellPadding.horizontalDp
+        val padV = table.cellPadding.verticalDp
+        val rowHeights = MutableList(table.rows.size) { 24f }
+
+        table.rows.forEachIndexed { rIdx, row ->
+            var minRowH = 22f
+            row.cells.forEachIndexed { cIdx, cell ->
+                if (cell.isMergedContinuation) return@forEachIndexed
+                val spanCols = cell.colSpan.coerceIn(1, colCount - cIdx)
+                val cellW = (0 until spanCols).sumOf { colWidths[cIdx + it].toDouble() }.toFloat()
+                val textW = (cellW - padH * 2f).roundToInt().coerceAtLeast(24)
+                val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    typeface = Typeface.create(
+                        baseTypeface,
+                        when {
+                            cell.isBold && cell.isItalic -> Typeface.BOLD_ITALIC
+                            cell.isBold -> Typeface.BOLD
+                            cell.isItalic -> Typeface.ITALIC
+                            else -> Typeface.NORMAL
+                        }
+                    )
+                    textSize = cell.fontSizePt.coerceIn(8f, 16f)
+                }
+                val text = cell.text.ifEmpty { " " }
+                val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, textW).build()
+                val neededH = layout.height + padV * 2f
+                if (cell.rowSpan <= 1) {
+                    minRowH = max(minRowH, neededH)
+                } else {
+                    minRowH = max(minRowH, neededH / cell.rowSpan)
+                }
+            }
+            rowHeights[rIdx] = minRowH
+        }
+
+        return PdfDrawItem.TableItem(
+            table = table,
+            captionLayout = captionLayout,
+            colWidths = colWidths,
+            rowHeights = rowHeights,
+            totalWidth = contentWidth
+        )
+    }
+
+    private fun drawTable(
+        canvas: Canvas,
+        item: PdfDrawItem.TableItem,
+        left: Float,
+        top: Float,
+        themeFont: String,
+        typefaces: Map<String, Typeface>
+    ) {
+        var y = top + 4f
+        item.captionLayout?.let { cap ->
+            canvas.save()
+            canvas.translate(left, y)
+            cap.draw(canvas)
+            canvas.restore()
+            y += cap.height + 6f
+        }
+
+        val table = item.table
+        val colCount = table.columnCount.coerceAtLeast(1)
+        val colOffsets = FloatArray(colCount + 1)
+        colOffsets[0] = left
+        for (c in 0 until colCount) {
+            colOffsets[c + 1] = colOffsets[c] + item.colWidths[c]
+        }
+        val rowOffsets = FloatArray(table.rows.size + 1)
+        rowOffsets[0] = y
+        for (r in table.rows.indices) {
+            rowOffsets[r + 1] = rowOffsets[r] + item.rowHeights[r]
+        }
+
+        val baseTypeface = typefaces[themeFont] ?: Typeface.SANS_SERIF
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = table.borders.colorArgb.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = table.borders.widthDp.coerceIn(0.5f, 3f)
+            if (table.borders.lineType == TableBorderLineType.DASHED) {
+                pathEffect = DashPathEffect(floatArrayOf(5f, 3f), 0f)
+            }
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val padH = table.cellPadding.horizontalDp
+        val padV = table.cellPadding.verticalDp
+
+        table.rows.forEachIndexed { rIdx, row ->
+            row.cells.forEachIndexed { cIdx, cell ->
+                if (cell.isMergedContinuation) return@forEachIndexed
+                val spanCols = cell.colSpan.coerceIn(1, colCount - cIdx)
+                val spanRows = cell.rowSpan.coerceIn(1, table.rows.size - rIdx)
+                val cellRect = RectF(
+                    colOffsets[cIdx],
+                    rowOffsets[rIdx],
+                    colOffsets[cIdx + spanCols],
+                    rowOffsets[rIdx + spanRows]
+                )
+
+                val bgArgb = cell.backgroundColorArgb
+                    ?: if (row.isHeaderRow) 0xFFF2F4F8L
+                    else if (table.bandedRows && rIdx % 2 == 1) 0xFFF7F9FCL
+                    else null
+
+                if (bgArgb != null) {
+                    fillPaint.color = bgArgb.toInt()
+                    canvas.drawRect(cellRect, fillPaint)
+                }
+
+                // Borders per TableBorderStyle
+                when (table.borders.style) {
+                    TableBorderStyle.ALL_GRID -> {
+                        canvas.drawRect(cellRect, borderPaint)
+                        if (table.borders.lineType == TableBorderLineType.DOUBLE) {
+                            canvas.drawRect(
+                                RectF(cellRect.left + 2f, cellRect.top + 2f, cellRect.right - 2f, cellRect.bottom - 2f),
+                                borderPaint
+                            )
+                        }
+                    }
+                    TableBorderStyle.HORIZONTAL_ONLY -> {
+                        canvas.drawLine(cellRect.left, cellRect.bottom, cellRect.right, cellRect.bottom, borderPaint)
+                        if (rIdx == 0) {
+                            canvas.drawLine(cellRect.left, cellRect.top, cellRect.right, cellRect.top, borderPaint)
+                        }
+                    }
+                    TableBorderStyle.OUTSIDE_ONLY, TableBorderStyle.NONE -> Unit
+                }
+
+                // Draw cell text
+                val textW = (cellRect.width() - padH * 2f).roundToInt().coerceAtLeast(16)
+                val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    typeface = Typeface.create(
+                        baseTypeface,
+                        when {
+                            cell.isBold && cell.isItalic -> Typeface.BOLD_ITALIC
+                            cell.isBold -> Typeface.BOLD
+                            cell.isItalic -> Typeface.ITALIC
+                            else -> Typeface.NORMAL
+                        }
+                    )
+                    textSize = cell.fontSizePt.coerceIn(8f, 16f)
+                    color = cell.textColorArgb.toInt()
+                }
+                val cellAlign = when (cell.alignment) {
+                    TextAlignment.LEFT, TextAlignment.JUSTIFY -> Layout.Alignment.ALIGN_NORMAL
+                    TextAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
+                    TextAlignment.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+                }
+                val layout = StaticLayout.Builder
+                    .obtain(cell.text, 0, cell.text.length, textPaint, textW)
+                    .setAlignment(cellAlign)
+                    .build()
+                val textTop = cellRect.top + ((cellRect.height() - layout.height) / 2f).coerceAtLeast(padV)
+                canvas.save()
+                canvas.translate(cellRect.left + padH, textTop)
+                layout.draw(canvas)
+                canvas.restore()
+            }
+        }
+
+        if (table.borders.style == TableBorderStyle.OUTSIDE_ONLY) {
+            val outerRect = RectF(left, rowOffsets.first(), left + item.totalWidth, rowOffsets.last())
+            canvas.drawRect(outerRect, borderPaint)
+        }
+    }
+
+    private fun drawHeader(
+        canvas: Canvas,
+        text: String,
+        left: Float,
+        right: Float,
+        baselineY: Float,
+        typeface: Typeface
+    ) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.typeface = typeface
+            textSize = 9f
+            color = 0xFF6B7485.toInt()
+        }
+        canvas.drawText(text, left, baselineY, paint)
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFD9E0EA.toInt()
+            strokeWidth = 0.75f
+        }
+        canvas.drawLine(left, baselineY + 5f, right, baselineY + 5f, linePaint)
+    }
+
+    private fun drawFooter(
+        canvas: Canvas,
+        footerText: String,
+        pageLabel: String,
+        left: Float,
+        right: Float,
+        baselineY: Float,
+        typeface: Typeface
+    ) {
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFD9E0EA.toInt()
+            strokeWidth = 0.75f
+        }
+        canvas.drawLine(left, baselineY - 12f, right, baselineY - 12f, linePaint)
+
+        val leftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.typeface = typeface
+            textSize = 9f
+            color = 0xFF6B7485.toInt()
+            textAlign = Paint.Align.LEFT
+        }
+        if (footerText.isNotBlank()) {
+            canvas.drawText(footerText, left, baselineY, leftPaint)
+        }
+        if (pageLabel.isNotBlank()) {
+            val rightPaint = Paint(leftPaint).apply { textAlign = Paint.Align.RIGHT }
+            canvas.drawText(pageLabel, right, baselineY, rightPaint)
+        }
+    }
+}

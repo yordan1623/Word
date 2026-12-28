@@ -1,0 +1,527 @@
+package com.example.presentation
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.engine.TableEngine
+import com.example.domain.model.TableBlock
+import com.example.presentation.components.DocumentCanvas
+import com.example.presentation.components.DocumentCanvasCallbacks
+import com.example.presentation.components.DocumentLibraryDialog
+import com.example.presentation.components.FindReplaceBar
+import com.example.presentation.components.InsertTableDialog
+import com.example.presentation.components.LanguagePickerDialog
+import com.example.presentation.components.ProofingReportDialog
+import com.example.presentation.components.RenameDocumentDialog
+import com.example.presentation.components.RevisionHistoryDialog
+import com.example.presentation.components.TableBordersAndShadingDialog
+import com.example.presentation.components.TableEditorCallbacks
+import com.example.presentation.components.TopTitleBar
+import com.example.presentation.components.WordStatsDialog
+import com.example.presentation.components.WordStatusBar
+import com.example.presentation.input.EditorKeyboardShortcutScope
+import com.example.presentation.input.FloatingContextActionMenu
+import com.example.presentation.input.GestureFeedbackPill
+import com.example.presentation.input.ShortcutRegistry
+import com.example.presentation.input.ShortcutsAndGesturesDialog
+import com.example.presentation.pdf.PdfExportPreviewDialog
+import com.example.presentation.reading.FocusModeFloatingBar
+import com.example.presentation.reading.ReadingModeView
+import com.example.presentation.ribbon.RibbonActions
+import com.example.presentation.ribbon.WordRibbonBar
+import com.example.presentation.start.WordStartScreen
+import com.example.presentation.state.AppScreen
+import com.example.presentation.state.EditorDialog
+import com.example.presentation.state.EditorWorkspaceMode
+import com.example.presentation.templates.TemplateSelectorDialog
+import com.example.presentation.viewmodel.EditorViewModel
+import com.example.presentation.voice.VoiceDictationHud
+import com.example.presentation.voice.rememberVoiceDictationSession
+import com.example.ui.theme.LocalWordPalette
+import kotlinx.coroutines.delay
+
+@Composable
+fun EditorScreen(
+    viewModel: EditorViewModel,
+    modifier: Modifier = Modifier
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val shortcutRegistry = remember { ShortcutRegistry() }
+    var isFindBarFocused by remember { mutableStateOf(false) }
+    var gestureFeedback by remember { mutableStateOf<String?>(null) }
+
+    val dictationSession = rememberVoiceDictationSession(
+        documentLanguage = uiState.document.language,
+        onInsertTranscript = { spoken ->
+            viewModel.insertDictatedText(spoken)
+        },
+        onStatusMessage = viewModel::showToast
+    )
+
+    LaunchedEffect(dictationSession.state.isListening) {
+        viewModel.setDictatingState(dictationSession.state.isListening)
+    }
+
+    LaunchedEffect(uiState.toggleDictationEpoch) {
+        if (uiState.toggleDictationEpoch > 0L) {
+            dictationSession.toggleDictation()
+        }
+    }
+
+    // Stop active microphone cleanly when leaving the editor or entering read-only Reading Mode
+    LaunchedEffect(uiState.currentScreen, uiState.workspaceMode) {
+        if (uiState.currentScreen != AppScreen.EDITOR || uiState.workspaceMode == EditorWorkspaceMode.READING) {
+            dictationSession.stopDictation()
+        }
+    }
+
+    LaunchedEffect(uiState.statusToast) {
+        val msg = uiState.statusToast ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.consumeToast()
+    }
+
+    LaunchedEffect(gestureFeedback) {
+        if (gestureFeedback != null) {
+            delay(1350L)
+            gestureFeedback = null
+        }
+    }
+
+    // Intercept system back button cleanly across dialogs, dictation, context menu, search bar, Focus/Reading modes, and Editor -> Start Screen
+    BackHandler(
+        enabled = uiState.activeDialog != EditorDialog.None ||
+            dictationSession.state.isListening ||
+            uiState.isContextMenuVisible ||
+            uiState.isSearchBarVisible ||
+            uiState.workspaceMode != EditorWorkspaceMode.STANDARD ||
+            uiState.currentScreen == AppScreen.EDITOR
+    ) {
+        when {
+            uiState.activeDialog != EditorDialog.None -> viewModel.dismissDialog()
+            dictationSession.state.isListening -> dictationSession.stopDictation()
+            uiState.isContextMenuVisible -> viewModel.dismissContextMenu()
+            uiState.isSearchBarVisible -> viewModel.toggleSearchBar()
+            uiState.workspaceMode != EditorWorkspaceMode.STANDARD -> viewModel.setWorkspaceMode(EditorWorkspaceMode.STANDARD)
+            uiState.currentScreen == AppScreen.EDITOR -> viewModel.navigateToStartHome()
+        }
+    }
+
+    val ribbonActions = remember(viewModel) {
+        RibbonActions(
+            onSelectTab = viewModel::selectTab,
+            onToggleRibbonExpanded = viewModel::toggleRibbonExpanded,
+            onSelectFontFamily = viewModel::setFontFamily,
+            onSelectFontSize = viewModel::setFontSize,
+            onStepFontSize = viewModel::stepFontSize,
+            onToggleBold = viewModel::toggleBold,
+            onToggleItalic = viewModel::toggleItalic,
+            onToggleUnderline = viewModel::toggleUnderline,
+            onToggleStrikethrough = viewModel::toggleStrikethrough,
+            onToggleScript = viewModel::toggleScript,
+            onSelectLetterSpacing = viewModel::setLetterSpacing,
+            onTransformCase = viewModel::transformCase,
+            onSelectHighlight = viewModel::setHighlightColor,
+            onSelectTextColor = viewModel::setTextColor,
+            onClearFormatting = viewModel::clearFormatting,
+            onApplyStylePreset = viewModel::applyStylePreset,
+            onSelectAlignment = viewModel::setAlignment,
+            onSelectLineSpacing = viewModel::setLineSpacing,
+            onToggleList = viewModel::toggleListStyle,
+            onChangeIndent = viewModel::changeIndent,
+            onToggleFormatPainter = viewModel::toggleFormatPainter,
+            onToggleVoiceDictation = viewModel::requestToggleVoiceDictation,
+            onOpenStartHome = viewModel::navigateToStartHome,
+            onNewDocument = viewModel::createNewDocument,
+            onNewFromTemplate = { viewModel.openDialog(EditorDialog.TemplateSelector) },
+            onOpenLibrary = { viewModel.openDialog(EditorDialog.DocumentLibrary) },
+            onSaveDocument = viewModel::saveNow,
+            onOpenRevisionHistory = { viewModel.openDialog(EditorDialog.RevisionHistory) },
+            onRenameDocument = { viewModel.openDialog(EditorDialog.RenameDocument) },
+            onDuplicateDocument = viewModel::duplicateCurrentDocument,
+            onExportPdf = { viewModel.openDialog(EditorDialog.PdfExportPreview) },
+            onInsertCoverHeader = viewModel::insertCoverHeader,
+            onOpenTableDialog = { viewModel.openDialog(EditorDialog.InsertTable) },
+            onQuickInsertTable = { viewModel.insertTable(2, 3, "Nueva Tabla", true, false) },
+            onInsertMergedKpiTable = viewModel::insertMergedKpiTable,
+            onInsertPageBreak = viewModel::insertPageBreak,
+            onInsertDivider = viewModel::insertDivider,
+            onInsertQuoteBlock = viewModel::insertQuoteBlock,
+            onInsertCalloutNote = viewModel::insertCalloutNote,
+            onInsertDateStamp = viewModel::insertDateStamp,
+            onApplyDocumentTheme = viewModel::applyDocumentTheme,
+            onSelectPageBackground = viewModel::setPageBackground,
+            onApplyParagraphSpacing = viewModel::applyParagraphSpacing,
+            onSelectMarginPreset = viewModel::setMarginPreset,
+            onSelectOrientation = viewModel::setOrientation,
+            onSelectPageSize = viewModel::setPageSize,
+            onToggleFirstLineIndent = viewModel::toggleFirstLineIndent,
+            onOpenWordStats = { viewModel.openDialog(EditorDialog.WordStats) },
+            onToggleSearchBar = viewModel::toggleSearchBar,
+            onRunProofing = viewModel::runProofing,
+            onOpenLanguagePicker = { viewModel.openDialog(EditorDialog.LanguagePicker) },
+            onSelectViewMode = viewModel::setViewMode,
+            onToggleRulers = viewModel::toggleRulers,
+            onToggleReadingMode = viewModel::toggleReadingMode,
+            onToggleFocusMode = viewModel::toggleFocusMode,
+            onToggleDarkMode = viewModel::toggleDarkMode,
+            onOpenShortcutsGuide = { viewModel.openDialog(EditorDialog.ShortcutsGuide) },
+            onSetZoom = viewModel::setZoomPercent
+        )
+    }
+
+    val canvasCallbacks = remember(viewModel) {
+        DocumentCanvasCallbacks(
+            onParagraphTextChanged = viewModel::onParagraphTextChanged,
+            onParagraphSelectionChanged = viewModel::onParagraphSelectionChanged,
+            onSplitParagraph = viewModel::splitParagraph,
+            onMergeWithPrevious = viewModel::mergeParagraphWithPrevious,
+            onAppendEmptyParagraph = viewModel::appendEmptyParagraphIfNeeded,
+            onVisiblePageChanged = viewModel::onVisiblePageChanged,
+            onUpdatePageMargins = viewModel::updatePageMargins,
+            onUpdateParagraphIndents = viewModel::updateParagraphIndents,
+            commandDispatcher = viewModel,
+            onGestureFeedback = { gestureFeedback = it },
+            onOpenContextMenu = viewModel::showContextMenu,
+            tableCallbacks = TableEditorCallbacks(
+                onSelectCell = viewModel::selectTableCell,
+                onCaptionChange = viewModel::updateTableCaption,
+                onCellTextChange = viewModel::updateTableCellText,
+                onInsertRowAbove = { id -> viewModel.insertTableRow(id, insertBelow = false) },
+                onInsertRowBelow = { id -> viewModel.insertTableRow(id, insertBelow = true) },
+                onDeleteRow = viewModel::deleteTableRow,
+                onInsertColumnLeft = { id -> viewModel.insertTableColumn(id, insertAfter = false) },
+                onInsertColumnRight = { id -> viewModel.insertTableColumn(id, insertAfter = true) },
+                onDeleteColumn = viewModel::deleteTableColumn,
+                onMergeRight = viewModel::mergeTableCellRight,
+                onMergeDown = viewModel::mergeTableCellDown,
+                onMergeRange = viewModel::mergeTableCellRange,
+                onSplitCell = viewModel::splitTableCell,
+                onOpenBordersDialog = { id -> viewModel.openDialog(EditorDialog.TableBordersInspector(id)) },
+                onToggleHeaderRow = viewModel::toggleTableHeaderRow,
+                onToggleBandedRows = viewModel::toggleTableBandedRows,
+                onAdjustColumnWidth = viewModel::adjustTableColumnWidth,
+                onDistributeColumns = viewModel::distributeTableColumns,
+                onDeleteTable = viewModel::deleteTable
+            )
+        )
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = uiState.currentScreen,
+            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+            label = "app_screen_transition",
+            modifier = Modifier.fillMaxSize()
+        ) { screen ->
+            when (screen) {
+                AppScreen.START_HOME -> {
+                    WordStartScreen(
+                        recentDocuments = uiState.savedDocuments,
+                        searchQuery = uiState.librarySearchQuery,
+                        hasActiveDocument = !uiState.isLoading && uiState.document.blocks.isNotEmpty(),
+                        onSearchQueryChange = viewModel::updateLibrarySearch,
+                        onCreateFromTemplate = viewModel::createDocumentFromTemplate,
+                        onOpenDocument = viewModel::openDocumentById,
+                        onTogglePin = viewModel::togglePinDocument,
+                        onDeleteDocument = viewModel::deleteDocumentById,
+                        onReturnToEditor = viewModel::returnToEditor
+                    )
+                }
+
+                AppScreen.EDITOR -> {
+                    AnimatedContent(
+                        targetState = uiState.workspaceMode == EditorWorkspaceMode.READING,
+                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                        label = "reading_mode_transition",
+                        modifier = Modifier.fillMaxSize()
+                    ) { isReading ->
+                        if (isReading) {
+                            ReadingModeView(
+                                uiState = uiState,
+                                onSelectNavMode = viewModel::setReadingNavMode,
+                                onSelectTheme = viewModel::setReadingTheme,
+                                onStepTextScale = viewModel::stepReadingTextScale,
+                                onResetTextScale = viewModel::resetReadingTextScale,
+                                onExportPdf = { viewModel.openDialog(EditorDialog.PdfExportPreview) },
+                                onExitReadingMode = { viewModel.setWorkspaceMode(EditorWorkspaceMode.STANDARD) }
+                            )
+                        } else {
+                            val palette = LocalWordPalette.current
+                            val isFocusMode = uiState.workspaceMode == EditorWorkspaceMode.FOCUS
+                            val isShortcutScopeEnabled = uiState.activeDialog == EditorDialog.None && !isFindBarFocused
+
+                            EditorKeyboardShortcutScope(
+                                enabled = isShortcutScopeEnabled,
+                                registry = shortcutRegistry,
+                                dispatcher = viewModel,
+                                onEscape = {
+                                    when {
+                                        dictationSession.state.isListening -> dictationSession.stopDictation()
+                                        uiState.isContextMenuVisible -> viewModel.dismissContextMenu()
+                                        uiState.isSearchBarVisible -> viewModel.toggleSearchBar()
+                                    }
+                                },
+                                onShortcutTriggered = { feedback -> gestureFeedback = feedback },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(palette.workspaceCanvas)
+                                    .imePadding()
+                            ) {
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    AnimatedVisibility(
+                                        visible = !isFocusMode,
+                                        enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                                        exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+                                    ) {
+                                        Column {
+                                            TopTitleBar(
+                                                documentTitle = uiState.document.title,
+                                                saveStatus = uiState.saveStatus,
+                                                canUndo = uiState.canUndo,
+                                                canRedo = uiState.canRedo,
+                                                isDarkMode = uiState.isDarkMode,
+                                                isDictating = dictationSession.state.isListening,
+                                                onNewDocument = viewModel::createNewDocument,
+                                                onSaveDocument = viewModel::saveNow,
+                                                onUndo = viewModel::undo,
+                                                onRedo = viewModel::redo,
+                                                onToggleDictation = dictationSession.toggleDictation,
+                                                onToggleDarkMode = viewModel::toggleDarkMode,
+                                                onTitleClick = { viewModel.openDialog(EditorDialog.RenameDocument) },
+                                                onOpenLibrary = viewModel::navigateToStartHome
+                                            )
+
+                                            WordRibbonBar(
+                                                uiState = uiState,
+                                                actions = ribbonActions
+                                            )
+
+                                            FindReplaceBar(
+                                                visible = uiState.isSearchBarVisible,
+                                                searchQuery = uiState.searchQuery,
+                                                replaceQuery = uiState.replaceQuery,
+                                                matchCount = uiState.searchMatches.size,
+                                                focusReplaceEpoch = uiState.focusReplaceFieldEpoch,
+                                                onFocusStateChanged = { isFindBarFocused = it },
+                                                onSearchQueryChange = viewModel::updateSearchQuery,
+                                                onReplaceQueryChange = viewModel::updateReplaceQuery,
+                                                onReplaceAll = viewModel::replaceAllMatches,
+                                                onClose = viewModel::toggleSearchBar
+                                            )
+                                        }
+                                    }
+
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        if (uiState.isLoading) {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(color = palette.ribbonAccentText)
+                                            }
+                                        } else {
+                                            DocumentCanvas(
+                                                uiState = uiState,
+                                                callbacks = canvasCallbacks,
+                                                forceHideRulers = isFocusMode
+                                            )
+                                        }
+
+                                        // Floating Contextual Action Menu (Long Press / Double Tap / Triple Tap)
+                                        FloatingContextActionMenu(
+                                            visible = uiState.isContextMenuVisible,
+                                            selectedText = viewModel.selectedPlainText(),
+                                            activeFormat = uiState.activeFormat,
+                                            dispatcher = viewModel,
+                                            onDismiss = viewModel::dismissContextMenu,
+                                            onFeedback = { gestureFeedback = it },
+                                            modifier = Modifier
+                                                .align(Alignment.TopCenter)
+                                                .padding(top = 6.dp)
+                                        )
+
+                                        // Live Voice-to-Text Dictation HUD (waveform + interim words + stop)
+                                        VoiceDictationHud(
+                                            state = dictationSession.state,
+                                            onStop = dictationSession.stopDictation,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = 8.dp)
+                                        )
+
+                                        // Transient Visual HUD Pill for Keyboard Shortcuts & Multi-Touch Gestures
+                                        GestureFeedbackPill(
+                                            label = if (dictationSession.state.isListening) null else gestureFeedback,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = 12.dp)
+                                        )
+                                    }
+
+                                    AnimatedVisibility(
+                                        visible = !isFocusMode,
+                                        enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                                        exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+                                    ) {
+                                        WordStatusBar(
+                                            currentPage = uiState.currentPageNumber,
+                                            totalPages = uiState.pages.size.coerceAtLeast(1),
+                                            wordCount = uiState.stats.wordCount,
+                                            language = uiState.document.language,
+                                            zoomPercent = uiState.zoomPercent,
+                                            onWordCountClick = { viewModel.openDialog(EditorDialog.WordStats) },
+                                            onLanguageClick = { viewModel.openDialog(EditorDialog.LanguagePicker) },
+                                            onToggleReadingMode = viewModel::toggleReadingMode,
+                                            onToggleFocusMode = viewModel::toggleFocusMode,
+                                            onSearchClick = viewModel::toggleSearchBar,
+                                            onZoomOut = { viewModel.stepZoom(-10) },
+                                            onZoomIn = { viewModel.stepZoom(10) },
+                                            onResetZoom = { viewModel.setZoomPercent(100) }
+                                        )
+                                    }
+                                }
+
+                                AnimatedVisibility(
+                                    visible = isFocusMode,
+                                    enter = fadeIn(tween(220)),
+                                    exit = fadeOut(tween(160)),
+                                    modifier = Modifier.align(Alignment.TopEnd)
+                                ) {
+                                    FocusModeFloatingBar(
+                                        documentTitle = uiState.document.title,
+                                        wordCount = uiState.stats.wordCount,
+                                        isDarkMode = uiState.isDarkMode,
+                                        isDictating = dictationSession.state.isListening,
+                                        onToggleDictation = dictationSession.toggleDictation,
+                                        onToggleDarkMode = viewModel::toggleDarkMode,
+                                        onExitFocusMode = { viewModel.setWorkspaceMode(EditorWorkspaceMode.STANDARD) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 52.dp)
+        )
+    }
+
+    // Active Modal Dialogs
+    when (val dialog = uiState.activeDialog) {
+        EditorDialog.None -> Unit
+        EditorDialog.DocumentLibrary -> DocumentLibraryDialog(
+            documents = uiState.savedDocuments,
+            currentDocumentId = uiState.document.id,
+            searchQuery = uiState.librarySearchQuery,
+            onSearchQueryChange = viewModel::updateLibrarySearch,
+            onOpenDocument = viewModel::openDocumentById,
+            onTogglePin = viewModel::togglePinDocument,
+            onDeleteDocument = viewModel::deleteDocumentById,
+            onCreateNew = viewModel::createNewDocument,
+            onCreateTemplate = { viewModel.openDialog(EditorDialog.TemplateSelector) },
+            onDismiss = viewModel::dismissDialog
+        )
+        EditorDialog.RevisionHistory -> RevisionHistoryDialog(
+            documentTitle = uiState.document.title,
+            revisions = uiState.currentRevisions,
+            onSaveCheckpoint = viewModel::saveVersionSnapshot,
+            onRestoreRevision = viewModel::restoreRevision,
+            onDismiss = viewModel::dismissDialog
+        )
+        EditorDialog.InsertTable -> InsertTableDialog(
+            onConfirm = viewModel::insertTable,
+            onDismiss = viewModel::dismissDialog
+        )
+        is EditorDialog.TableBordersInspector -> {
+            val targetTable = uiState.document.blocks
+                .filterIsInstance<TableBlock>()
+                .firstOrNull { it.id == dialog.blockId }
+            if (targetTable != null) {
+                val activeCellId = uiState.selection.cellId?.takeIf { it != "caption" }
+                val activeCell = activeCellId?.let { TableEngine.locateCell(targetTable, it)?.cell }
+                TableBordersAndShadingDialog(
+                    table = targetTable,
+                    selectedCellBgArgb = activeCell?.backgroundColorArgb,
+                    hasSelectedCell = activeCell != null,
+                    onApply = { borders, padding, shading, shadingChanged ->
+                        viewModel.updateTableDesign(
+                            blockId = targetTable.id,
+                            borders = borders,
+                            padding = padding,
+                            cellShadingArgb = shading,
+                            updateCellShading = shadingChanged
+                        )
+                    },
+                    onDismiss = viewModel::dismissDialog
+                )
+            }
+        }
+        EditorDialog.WordStats -> WordStatsDialog(
+            stats = uiState.stats,
+            onDismiss = viewModel::dismissDialog
+        )
+        is EditorDialog.ProofingReport -> ProofingReportDialog(
+            issues = dialog.issues,
+            onDismiss = viewModel::dismissDialog
+        )
+        EditorDialog.RenameDocument -> RenameDocumentDialog(
+            currentTitle = uiState.document.title,
+            onConfirm = viewModel::renameCurrentDocument,
+            onDismiss = viewModel::dismissDialog
+        )
+        EditorDialog.LanguagePicker -> LanguagePickerDialog(
+            currentLanguage = uiState.document.language,
+            onSelect = viewModel::setLanguage,
+            onDismiss = viewModel::dismissDialog
+        )
+        EditorDialog.PdfExportPreview -> PdfExportPreviewDialog(
+            document = uiState.document,
+            onExportMessage = viewModel::showToast,
+            onDismiss = viewModel::dismissDialog
+        )
+        EditorDialog.ShortcutsGuide -> ShortcutsAndGesturesDialog(
+            registry = shortcutRegistry,
+            onDismiss = viewModel::dismissDialog
+        )
+        EditorDialog.TemplateSelector -> TemplateSelectorDialog(
+            onSelectTemplate = { spec ->
+                viewModel.dismissDialog()
+                viewModel.createDocumentFromTemplate(spec)
+            },
+            onDismiss = viewModel::dismissDialog
+        )
+    }
+}

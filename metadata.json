@@ -1,0 +1,6 @@
+{
+  "name": "WordStudio",
+  "description": "Procesador de textos móvil profesional con cinta de herramientas tipo escritorio, reglas, tablas complejas, paginación y almacenamiento local.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,765 @@
+package com.example.presentation.start
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.domain.model.DocumentSummary
+import com.example.domain.model.DocumentTemplateCatalog
+import com.example.domain.model.DocumentTemplateSpec
+import com.example.domain.model.TemplateCategory
+import com.example.domain.model.TemplatePreviewStyle
+import com.example.ui.theme.RibbonActiveBg
+import com.example.ui.theme.RibbonActiveBorder
+import com.example.ui.theme.RibbonBorder
+import com.example.ui.theme.RibbonIconDefault
+import com.example.ui.theme.RibbonIconMuted
+import com.example.ui.theme.RibbonSurface
+import com.example.ui.theme.RibbonSurfaceElevated
+import com.example.ui.theme.WordBluePrimary
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class RecentFilterTab(val labelEs: String) {
+    RECENT("Recientes"),
+    PINNED("Anclados")
+}
+
+@Composable
+fun WordStartScreen(
+    recentDocuments: List<DocumentSummary>,
+    searchQuery: String,
+    hasActiveDocument: Boolean,
+    onSearchQueryChange: (String) -> Unit,
+    onCreateFromTemplate: (DocumentTemplateSpec) -> Unit,
+    onOpenDocument: (String) -> Unit,
+    onTogglePin: (String, Boolean) -> Unit,
+    onDeleteDocument: (String) -> Unit,
+    onReturnToEditor: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var activeSection by remember { mutableStateOf(StartNavSection.HOME) }
+    var selectedCategory by remember { mutableStateOf(TemplateCategory.ALL) }
+    var recentFilter by remember { mutableStateOf(RecentFilterTab.RECENT) }
+
+    val filteredTemplates = remember(searchQuery, selectedCategory) {
+        DocumentTemplateCatalog.filterTemplates(
+            category = selectedCategory,
+            query = searchQuery,
+            includeBlankAlways = true
+        )
+    }
+
+    val displayedRecents = remember(recentDocuments, recentFilter) {
+        when (recentFilter) {
+            RecentFilterTab.RECENT -> recentDocuments
+            RecentFilterTab.PINNED -> recentDocuments.filter { it.isPinned }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(RibbonSurface)
+    ) {
+        val isExpandedLayout = maxWidth >= 600.dp
+        val gridColumns = when {
+            maxWidth >= 920.dp -> 4
+            maxWidth >= 600.dp -> 3
+            else -> 2
+        }
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            // LEFT COLUMN: Classic Microsoft Word Royal Blue Sidebar / Navigation Rail
+            StartSidebarPanel(
+                isExpandedLayout = isExpandedLayout,
+                activeSection = activeSection,
+                recentDocuments = recentDocuments,
+                hasActiveDocument = hasActiveDocument,
+                onSelectSection = { activeSection = it },
+                onOpenDocument = onOpenDocument,
+                onOpenFullExplorer = { activeSection = StartNavSection.OPEN },
+                onReturnToEditor = onReturnToEditor
+            )
+
+            // RIGHT / CENTRAL AREA: Search Bar, Featured Blank Doc, Template Grid & Recent Files
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .background(RibbonSurface)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
+                // Top Classic Office Search & Greeting Header
+                StartTopHeader(
+                    activeSection = activeSection,
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = onSearchQueryChange
+                )
+
+                AnimatedContent(
+                    targetState = activeSection,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    label = "start_section_transition",
+                    modifier = Modifier.weight(1f)
+                ) { section ->
+                    when (section) {
+                        StartNavSection.HOME -> HomeDashboardContent(
+                            gridColumns = gridColumns,
+                            templates = filteredTemplates,
+                            selectedCategory = selectedCategory,
+                            onSelectCategory = { selectedCategory = it },
+                            recentDocuments = displayedRecents,
+                            recentFilter = recentFilter,
+                            onSelectRecentFilter = { recentFilter = it },
+                            onCreateFromTemplate = onCreateFromTemplate,
+                            onOpenDocument = onOpenDocument,
+                            onTogglePin = onTogglePin,
+                            onDeleteDocument = onDeleteDocument,
+                            onOpenFullExplorer = { activeSection = StartNavSection.OPEN }
+                        )
+
+                        StartNavSection.NEW -> NewTemplateGalleryContent(
+                            gridColumns = gridColumns,
+                            templates = filteredTemplates,
+                            selectedCategory = selectedCategory,
+                            onSelectCategory = { selectedCategory = it },
+                            onCreateFromTemplate = onCreateFromTemplate
+                        )
+
+                        StartNavSection.OPEN -> OpenExplorerContent(
+                            documents = displayedRecents,
+                            recentFilter = recentFilter,
+                            onSelectRecentFilter = { recentFilter = it },
+                            onOpenDocument = onOpenDocument,
+                            onTogglePin = onTogglePin,
+                            onDeleteDocument = onDeleteDocument,
+                            onCreateBlank = {
+                                onCreateFromTemplate(DocumentTemplateCatalog.templates.first())
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StartTopHeader(
+    activeSection: StartNavSection,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit
+) {
+    val heading = when (activeSection) {
+        StartNavSection.HOME -> "Inicio"
+        StartNavSection.NEW -> "Nuevo documento"
+        StartNavSection.OPEN -> "Abrir desde almacenamiento local"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(RibbonSurfaceElevated)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = heading,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp
+            ),
+            color = RibbonIconDefault
+        )
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchQueryChange,
+            placeholder = {
+                Text(
+                    text = "Buscar plantillas o documentos locales...",
+                    fontSize = 13.sp,
+                    color = RibbonIconMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = "Buscar",
+                    tint = WordBluePrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+            },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchQueryChange("") }) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Limpiar búsqueda",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(8.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = WordBluePrimary,
+                unfocusedBorderColor = RibbonBorder,
+                focusedContainerColor = Color.White,
+                unfocusedContainerColor = RibbonSurface
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("start_search_input")
+        )
+    }
+}
+
+@Composable
+private fun HomeDashboardContent(
+    gridColumns: Int,
+    templates: List<DocumentTemplateSpec>,
+    selectedCategory: TemplateCategory,
+    onSelectCategory: (TemplateCategory) -> Unit,
+    recentDocuments: List<DocumentSummary>,
+    recentFilter: RecentFilterTab,
+    onSelectRecentFilter: (RecentFilterTab) -> Unit,
+    onCreateFromTemplate: (DocumentTemplateSpec) -> Unit,
+    onOpenDocument: (String) -> Unit,
+    onTogglePin: (String, Boolean) -> Unit,
+    onDeleteDocument: (String) -> Unit,
+    onOpenFullExplorer: () -> Unit
+) {
+    val blankSpec = DocumentTemplateCatalog.templates.first()
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(gridColumns),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Featured Blank Document Quick Action Banner
+        item(span = { GridItemSpan(gridColumns) }) {
+            FeaturedBlankBanner(
+                onClick = { onCreateFromTemplate(blankSpec) }
+            )
+        }
+
+        // Template Gallery Header & Category Filter Strip
+        item(span = { GridItemSpan(gridColumns) }) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Plantillas profesionales",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = RibbonIconDefault
+                )
+                CategoryChipRow(
+                    selectedCategory = selectedCategory,
+                    onSelectCategory = onSelectCategory
+                )
+            }
+        }
+
+        // Interactive Template Grid with Canvas Mini Previews
+        items(templates, key = { it.id }) { spec ->
+            TemplateCardItem(
+                spec = spec,
+                onClick = { onCreateFromTemplate(spec) }
+            )
+        }
+
+        // Recent & Pinned Files Section Header
+        item(span = { GridItemSpan(gridColumns) }) {
+            Column(
+                modifier = Modifier.padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        RecentFilterTab.entries.forEach { tab ->
+                            val selected = recentFilter == tab
+                            Column(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { onSelectRecentFilter(tab) }
+                                    .padding(vertical = 4.dp)
+                                    .testTag("recent_tab_${tab.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = tab.labelEs,
+                                    color = if (selected) WordBluePrimary else RibbonIconMuted,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 14.sp
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(if (selected) 36.dp else 0.dp)
+                                        .height(2.5.dp)
+                                        .background(WordBluePrimary, RoundedCornerShape(2.dp))
+                                )
+                            }
+                        }
+                    }
+
+                    TextButton(
+                        onClick = onOpenFullExplorer,
+                        modifier = Modifier.testTag("home_open_all_files")
+                    ) {
+                        Text("Ver todos", color = WordBluePrimary, fontSize = 12.5.sp)
+                    }
+                }
+            }
+        }
+
+        if (recentDocuments.isEmpty()) {
+            item(span = { GridItemSpan(gridColumns) }) {
+                EmptyRecentFilesCard(isPinnedFilter = recentFilter == RecentFilterTab.PINNED)
+            }
+        } else {
+            items(
+                items = recentDocuments,
+                key = { "recent_card_${it.id}" },
+                span = { GridItemSpan(gridColumns) }
+            ) { doc ->
+                RecentDocumentRowCard(
+                    doc = doc,
+                    canDelete = recentDocuments.size > 1,
+                    onOpen = { onOpenDocument(doc.id) },
+                    onTogglePin = { onTogglePin(doc.id, !doc.isPinned) },
+                    onDelete = { onDeleteDocument(doc.id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewTemplateGalleryContent(
+    gridColumns: Int,
+    templates: List<DocumentTemplateSpec>,
+    selectedCategory: TemplateCategory,
+    onSelectCategory: (TemplateCategory) -> Unit,
+    onCreateFromTemplate: (DocumentTemplateSpec) -> Unit
+) {
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(gridColumns),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item(span = { GridItemSpan(gridColumns) }) {
+            CategoryChipRow(
+                selectedCategory = selectedCategory,
+                onSelectCategory = onSelectCategory
+            )
+        }
+        items(templates, key = { "new_grid_${it.id}" }) { spec ->
+            TemplateCardItem(
+                spec = spec,
+                onClick = { onCreateFromTemplate(spec) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun OpenExplorerContent(
+    documents: List<DocumentSummary>,
+    recentFilter: RecentFilterTab,
+    onSelectRecentFilter: (RecentFilterTab) -> Unit,
+    onOpenDocument: (String) -> Unit,
+    onTogglePin: (String, Boolean) -> Unit,
+    onDeleteDocument: (String) -> Unit,
+    onCreateBlank: () -> Unit
+) {
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(1),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RecentFilterTab.entries.forEach { tab ->
+                        val selected = recentFilter == tab
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (selected) RibbonActiveBg else Color.White,
+                            border = BorderStroke(1.dp, if (selected) RibbonActiveBorder else RibbonBorder),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { onSelectRecentFilter(tab) }
+                        ) {
+                            Text(
+                                text = tab.labelEs,
+                                color = if (selected) WordBluePrimary else RibbonIconDefault,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+                TextButton(onClick = onCreateBlank) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Nuevo")
+                }
+            }
+        }
+
+        if (documents.isEmpty()) {
+            item {
+                EmptyRecentFilesCard(isPinnedFilter = recentFilter == RecentFilterTab.PINNED)
+            }
+        } else {
+            items(documents, key = { "explorer_${it.id}" }) { doc ->
+                RecentDocumentRowCard(
+                    doc = doc,
+                    canDelete = documents.size > 1,
+                    onOpen = { onOpenDocument(doc.id) },
+                    onTogglePin = { onTogglePin(doc.id, !doc.isPinned) },
+                    onDelete = { onDeleteDocument(doc.id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeaturedBlankBanner(onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color.White,
+        border = BorderStroke(1.5.dp, WordBluePrimary.copy(alpha = 0.35f)),
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("featured_blank_document")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(WordBluePrimary),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "Documento en blanco",
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Documento en blanco",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = WordBluePrimary
+                )
+                Text(
+                    text = "Crea una hoja nueva con cinta completa, reglas y tablas",
+                    color = RibbonIconMuted,
+                    fontSize = 12.sp,
+                    maxLines = 2
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryChipRow(
+    selectedCategory: TemplateCategory,
+    onSelectCategory: (TemplateCategory) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        TemplateCategory.entries.forEach { category ->
+            val selected = selectedCategory == category
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (selected) WordBluePrimary else Color.White,
+                border = BorderStroke(1.dp, if (selected) WordBluePrimary else RibbonBorder),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clickable { onSelectCategory(category) }
+                    .testTag("template_cat_${category.name.lowercase()}")
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = category.labelEs,
+                        color = if (selected) Color.White else RibbonIconDefault,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TemplateCardItem(
+    spec: DocumentTemplateSpec,
+    onClick: () -> Unit
+) {
+    val accent = Color(spec.accentColorArgb)
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, RibbonBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("template_card_${spec.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TemplatePreviewThumbnail(
+                style = spec.previewStyle,
+                accentColor = accent
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = spec.title,
+                    color = RibbonIconDefault,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = spec.category.labelEs,
+                    color = accent,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentDocumentRowCard(
+    doc: DocumentSummary,
+    canDelete: Boolean,
+    onOpen: () -> Unit,
+    onTogglePin: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val dateFormat = remember { SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault()) }
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, RibbonBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .testTag("start_recent_doc_${doc.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(WordBluePrimary.copy(alpha = 0.1f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Description,
+                    contentDescription = null,
+                    tint = WordBluePrimary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = doc.title,
+                    color = RibbonIconDefault,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = doc.previewSnippet,
+                    color = RibbonIconMuted,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${dateFormat.format(Date(doc.updatedAt))} · ${doc.pageCount} pág · ${doc.tableCount} tab · ${doc.wordCount} pal.",
+                    color = RibbonIconMuted.copy(alpha = 0.85f),
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onTogglePin,
+                modifier = Modifier.testTag("start_pin_${doc.id}")
+            ) {
+                Icon(
+                    imageVector = if (doc.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                    contentDescription = if (doc.isPinned) "Desfijar documento" else "Fijar documento",
+                    tint = if (doc.isPinned) WordBluePrimary else RibbonIconMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (canDelete) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("start_delete_${doc.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DeleteOutline,
+                        contentDescription = "Eliminar documento",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyRecentFilesCard(isPinnedFilter: Boolean) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, RibbonBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.FolderOpen,
+                contentDescription = null,
+                tint = RibbonIconMuted,
+                modifier = Modifier.size(28.dp)
+            )
+            Text(
+                text = if (isPinnedFilter) "No tienes documentos anclados aún" else "No se encontraron archivos locales",
+                color = RibbonIconDefault,
+                fontWeight = FontWeight.Medium,
+                fontSize = 13.sp
+            )
+            Text(
+                text = if (isPinnedFilter) "Toca el icono de chincheta en cualquier documento para fijarlo." else "Selecciona una plantilla arriba para comenzar.",
+                color = RibbonIconMuted,
+                fontSize = 11.5.sp
+            )
+        }
+    }
+}
