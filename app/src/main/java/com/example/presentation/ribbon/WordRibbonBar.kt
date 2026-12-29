@@ -107,6 +107,7 @@ data class RibbonActions(
     val onDuplicateDocument: () -> Unit,
     val onExportPdf: () -> Unit,
     // Insert (Insertar) actions
+    val onInsertImage: () -> Unit,
     val onInsertCoverHeader: () -> Unit,
     val onOpenTableDialog: () -> Unit,
     val onQuickInsertTable: () -> Unit,

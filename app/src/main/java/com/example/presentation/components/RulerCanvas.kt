@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.PageOrientation
+import com.example.domain.model.PageSizePreset
 import com.example.ui.theme.LocalWordPalette
 import com.example.ui.theme.WordBlueLight
 import com.example.ui.theme.WordBluePrimary
@@ -62,15 +63,21 @@ data class RulerGeometry(
     val pageTopPx: Float,
     val pageHeightPx: Float,
     val zoomScale: Float,
-    val orientation: PageOrientation
+    val orientation: PageOrientation,
+    val pageSize: PageSizePreset = PageSizePreset.A4
 )
 
 /**
  * Pure helper converting screen-independent page dp measurements to centimeters for crisp ruler feedback.
  */
 object RulerMeasurementFormatter {
-    fun formatCm(dpValue: Float, basePageWidthDp: Float, orientation: PageOrientation): String {
-        val realPageWidthCm = if (orientation == PageOrientation.LANDSCAPE) 27.94f else 21.59f
+    fun formatCm(
+        dpValue: Float,
+        basePageWidthDp: Float,
+        orientation: PageOrientation,
+        pageSize: PageSizePreset = PageSizePreset.A4
+    ): String {
+        val realPageWidthCm = pageSize.effectiveWidthCm(orientation)
         val safeBase = basePageWidthDp.coerceAtLeast(180f)
         val cm = (dpValue / safeBase) * realPageWidthCm
         return String.format(Locale.forLanguageTag("es-ES"), "%.1f cm", cm)
@@ -257,7 +264,7 @@ fun HorizontalRulerBar(
                                     (initialValDp + dragAccumDp).coerceIn(8f, maxMarginDp)
                                 )
                                 val guideX = pageLeft + next * pxPerDp
-                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation)}"
+                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation, geo.pageSize)}"
                                 latestOnLeftMargin(next, guideX, label)
                             }
                             RulerDragHandle.RIGHT_MARGIN -> {
@@ -265,7 +272,7 @@ fun HorizontalRulerBar(
                                     (initialValDp - dragAccumDp).coerceIn(8f, maxMarginDp)
                                 )
                                 val guideX = pageRight - next * pxPerDp
-                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation)}"
+                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation, geo.pageSize)}"
                                 latestOnRightMargin(next, guideX, label)
                             }
                             RulerDragHandle.FIRST_LINE_INDENT -> {
@@ -276,7 +283,7 @@ fun HorizontalRulerBar(
                                 )
                                 val leftMarginX = pageLeft + latestLeftMarginDp * pxPerDp
                                 val guideX = leftMarginX + (latestBaseIndentDp + latestLeftIndentDp + next) * pxPerDp
-                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation)}"
+                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation, geo.pageSize)}"
                                 latestOnFirstLine(next, guideX, label)
                             }
                             RulerDragHandle.LEFT_INDENT -> {
@@ -286,7 +293,7 @@ fun HorizontalRulerBar(
                                 )
                                 val leftMarginX = pageLeft + latestLeftMarginDp * pxPerDp
                                 val guideX = leftMarginX + (latestBaseIndentDp + next) * pxPerDp
-                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation)}"
+                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation, geo.pageSize)}"
                                 latestOnLeftIndent(next, guideX, label)
                             }
                             RulerDragHandle.RIGHT_INDENT -> {
@@ -296,7 +303,7 @@ fun HorizontalRulerBar(
                                 )
                                 val rightMarginX = pageRight - latestRightMarginDp * pxPerDp
                                 val guideX = rightMarginX - next * pxPerDp
-                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation)}"
+                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation, geo.pageSize)}"
                                 latestOnRightIndent(next, guideX, label)
                             }
                             else -> Unit
@@ -355,7 +362,7 @@ fun HorizontalRulerBar(
         )
 
         // 3. Centimeter ticks relative to leftMarginX (0 cm at left margin, just like desktop Word!)
-        val realPageWidthCm = if (geometry.orientation == PageOrientation.LANDSCAPE) 27.94f else 21.59f
+        val realPageWidthCm = geometry.pageSize.effectiveWidthCm(geometry.orientation)
         val pxPerCm = (geometry.pageWidthPx / realPageWidthCm).coerceAtLeast(10f)
         val textPaint = android.graphics.Paint().apply {
             color = android.graphics.Color.argb(225, 218, 224, 234)
@@ -578,7 +585,7 @@ fun VerticalRulerBar(
                                     (initialValDp + dragAccumDp).coerceIn(8f, 108f)
                                 )
                                 val guideY = sheetTop + next * pxPerDp
-                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation)}"
+                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation, geo.pageSize)}"
                                 latestOnTopMargin(next, guideY, label)
                             }
                             RulerDragHandle.BOTTOM_MARGIN -> {
@@ -586,7 +593,7 @@ fun VerticalRulerBar(
                                     (initialValDp - dragAccumDp).coerceIn(8f, 108f)
                                 )
                                 val guideY = (sheetBottom - next * pxPerDp).coerceAtLeast(sheetTop + 48f)
-                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation)}"
+                                val label = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(next, latestBasePageWidthDp, geo.orientation, geo.pageSize)}"
                                 latestOnBottomMargin(next, guideY, label)
                             }
                             else -> Unit
@@ -639,7 +646,7 @@ fun VerticalRulerBar(
         )
 
         // 3. Centimeter ticks relative to topMarginY
-        val realPageWidthCm = if (geometry.orientation == PageOrientation.LANDSCAPE) 27.94f else 21.59f
+        val realPageWidthCm = geometry.pageSize.effectiveWidthCm(geometry.orientation)
         val pxPerCm = (geometry.pageWidthPx / realPageWidthCm).coerceAtLeast(10f)
         val quarterStepPx = pxPerCm / 4f
         val textPaint = android.graphics.Paint().apply {

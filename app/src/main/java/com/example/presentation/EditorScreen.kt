@@ -1,6 +1,9 @@
 package com.example.presentation
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -15,6 +18,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -23,17 +28,23 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.media.DocumentImageStorage
 import com.example.domain.engine.TableEngine
+import com.example.domain.model.ImageBlock
 import com.example.domain.model.TableBlock
 import com.example.presentation.components.DocumentCanvas
 import com.example.presentation.components.DocumentCanvasCallbacks
 import com.example.presentation.components.DocumentLibraryDialog
 import com.example.presentation.components.FindReplaceBar
+import com.example.presentation.components.ImageEditorCallbacks
+import com.example.presentation.components.ImagePropertiesPanel
 import com.example.presentation.components.InsertTableDialog
 import com.example.presentation.components.LanguagePickerDialog
 import com.example.presentation.components.ProofingReportDialog
@@ -49,6 +60,7 @@ import com.example.presentation.input.FloatingContextActionMenu
 import com.example.presentation.input.GestureFeedbackPill
 import com.example.presentation.input.ShortcutRegistry
 import com.example.presentation.input.ShortcutsAndGesturesDialog
+import com.example.presentation.input.rememberDocumentCursorScrollController
 import com.example.presentation.pdf.PdfExportPreviewDialog
 import com.example.presentation.reading.FocusModeFloatingBar
 import com.example.presentation.reading.ReadingModeView
@@ -64,6 +76,7 @@ import com.example.presentation.voice.VoiceDictationHud
 import com.example.presentation.voice.rememberVoiceDictationSession
 import com.example.ui.theme.LocalWordPalette
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun EditorScreen(
@@ -71,10 +84,28 @@ fun EditorScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val shortcutRegistry = remember { ShortcutRegistry() }
     var isFindBarFocused by remember { mutableStateOf(false) }
     var gestureFeedback by remember { mutableStateOf<String?>(null) }
+
+    // Zero-permission Android Photo Picker (PNG, JPG, WebP) — Google Play Policy compliant
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val imported = DocumentImageStorage.importFromUri(context, uri)
+                if (imported != null) {
+                    viewModel.insertImage(imported)
+                } else {
+                    viewModel.showToast("No se pudo importar la imagen seleccionada")
+                }
+            }
+        }
+    }
 
     val dictationSession = rememberVoiceDictationSession(
         documentLanguage = uiState.document.language,
@@ -166,6 +197,11 @@ fun EditorScreen(
             onRenameDocument = { viewModel.openDialog(EditorDialog.RenameDocument) },
             onDuplicateDocument = viewModel::duplicateCurrentDocument,
             onExportPdf = { viewModel.openDialog(EditorDialog.PdfExportPreview) },
+            onInsertImage = {
+                imagePickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
             onInsertCoverHeader = viewModel::insertCoverHeader,
             onOpenTableDialog = { viewModel.openDialog(EditorDialog.InsertTable) },
             onQuickInsertTable = { viewModel.insertTable(2, 3, "Nueva Tabla", true, false) },
@@ -229,6 +265,16 @@ fun EditorScreen(
                 onAdjustColumnWidth = viewModel::adjustTableColumnWidth,
                 onDistributeColumns = viewModel::distributeTableColumns,
                 onDeleteTable = viewModel::deleteTable
+            ),
+            imageCallbacks = ImageEditorCallbacks(
+                onSelectImage = viewModel::selectImageBlock,
+                onCommitGeometry = viewModel::updateImageGeometry,
+                onChangeWrapMode = viewModel::updateImageWrapMode,
+                onToggleAspectLock = viewModel::toggleImageAspectLock,
+                onChangeWrapMargin = viewModel::updateImageWrapMargin,
+                onChangeAlignment = viewModel::updateImageAlignment,
+                onChangeOpacity = viewModel::updateImageOpacity,
+                onDeleteImage = viewModel::deleteImageBlock
             )
         )
     }
@@ -276,6 +322,12 @@ fun EditorScreen(
                             val palette = LocalWordPalette.current
                             val isFocusMode = uiState.workspaceMode == EditorWorkspaceMode.FOCUS
                             val isShortcutScopeEnabled = uiState.activeDialog == EditorDialog.None && !isFindBarFocused
+                            val canvasListState = rememberLazyListState()
+                            val canvasHScrollState = rememberScrollState()
+                            val cursorScrollController = rememberDocumentCursorScrollController(
+                                listState = canvasListState,
+                                horizontalScrollState = canvasHScrollState
+                            )
 
                             EditorKeyboardShortcutScope(
                                 enabled = isShortcutScopeEnabled,
@@ -350,13 +402,26 @@ fun EditorScreen(
                                             DocumentCanvas(
                                                 uiState = uiState,
                                                 callbacks = canvasCallbacks,
-                                                forceHideRulers = isFocusMode
+                                                forceHideRulers = isFocusMode,
+                                                cursorController = cursorScrollController
                                             )
                                         }
 
+                                        // Contextual Image Properties & Text Wrapping Toolbar when an image is selected
+                                        val selectedImage = remember(uiState.document.blocks, uiState.selection.blockId) {
+                                            uiState.document.blocks
+                                                .filterIsInstance<ImageBlock>()
+                                                .firstOrNull { it.id == uiState.selection.blockId }
+                                        }
+                                        ImagePropertiesPanel(
+                                            selectedImage = selectedImage,
+                                            callbacks = canvasCallbacks.imageCallbacks,
+                                            modifier = Modifier.align(Alignment.TopCenter)
+                                        )
+
                                         // Floating Contextual Action Menu (Long Press / Double Tap / Triple Tap)
                                         FloatingContextActionMenu(
-                                            visible = uiState.isContextMenuVisible,
+                                            visible = uiState.isContextMenuVisible && selectedImage == null,
                                             selectedText = viewModel.selectedPlainText(),
                                             activeFormat = uiState.activeFormat,
                                             dispatcher = viewModel,
@@ -390,12 +455,18 @@ fun EditorScreen(
                                         enter = expandVertically(tween(200)) + fadeIn(tween(180)),
                                         exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
                                     ) {
+                                        val trackedCursor = cursorScrollController.activeCursor
                                         WordStatusBar(
                                             currentPage = uiState.currentPageNumber,
                                             totalPages = uiState.pages.size.coerceAtLeast(1),
+                                            cursorLine = trackedCursor?.documentLineNumber ?: 1,
+                                            cursorColumn = trackedCursor?.columnNumber ?: 1,
                                             wordCount = uiState.stats.wordCount,
                                             language = uiState.document.language,
                                             zoomPercent = uiState.zoomPercent,
+                                            onCursorPositionClick = {
+                                                cursorScrollController.scrollToActiveCursor()
+                                            },
                                             onWordCountClick = { viewModel.openDialog(EditorDialog.WordStats) },
                                             onLanguageClick = { viewModel.openDialog(EditorDialog.LanguagePicker) },
                                             onToggleReadingMode = viewModel::toggleReadingMode,
@@ -509,6 +580,8 @@ fun EditorScreen(
         )
         EditorDialog.PdfExportPreview -> PdfExportPreviewDialog(
             document = uiState.document,
+            onSelectPageSize = viewModel::setPageSize,
+            onSelectOrientation = viewModel::setOrientation,
             onExportMessage = viewModel::showToast,
             onDismiss = viewModel::dismissDialog
         )

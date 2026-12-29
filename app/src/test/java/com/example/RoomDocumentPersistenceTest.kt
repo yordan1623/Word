@@ -157,4 +157,45 @@ class RoomDocumentPersistenceTest {
         assertNull(repository.getDocumentById(docB.id))
         assertTrue(repository.observeRevisions(docB.id).first().isEmpty())
     }
+
+    @Test
+    fun saveAndLoadImageBlockPreservesWrapModeGeometryAndOpacity() = runTest {
+        val imageBlock = com.example.domain.model.ImageBlock(
+            id = "img-room-1",
+            localFilePath = "/data/user/0/com.example/files/document_images/sample.png",
+            caption = "Gráfico Q4",
+            naturalWidthPx = 1200,
+            naturalHeightPx = 600,
+            widthDp = 210f,
+            heightDp = 105f,
+            lockAspectRatio = false,
+            wrapMode = com.example.domain.model.ImageWrapMode.BEHIND,
+            offsetXFraction = 0.75f,
+            offsetYDp = 128f,
+            wrapMarginDp = 16f,
+            opacity = 0.35f
+        )
+        val doc = DocumentModel(
+            id = "doc-img-1",
+            title = "ConImagenes.docx",
+            blocks = listOf(
+                ParagraphBlock(id = "p-img-1", runs = listOf(TextRun("Contenido con marca de agua."))),
+                imageBlock
+            )
+        )
+        repository.saveDocument(doc)
+        val reloaded = repository.getDocumentById("doc-img-1")
+        assertNotNull(reloaded)
+        val restoredImg = reloaded!!.blocks.filterIsInstance<com.example.domain.model.ImageBlock>().firstOrNull()
+        assertNotNull(restoredImg)
+        assertEquals(imageBlock.localFilePath, restoredImg!!.localFilePath)
+        assertEquals(com.example.domain.model.ImageWrapMode.BEHIND, restoredImg.wrapMode)
+        assertEquals(false, restoredImg.lockAspectRatio)
+        assertEquals(210f, restoredImg.widthDp, 0.01f)
+        assertEquals(105f, restoredImg.heightDp, 0.01f)
+        assertEquals(0.75f, restoredImg.offsetXFraction, 0.001f)
+        assertEquals(128f, restoredImg.offsetYDp, 0.01f)
+        assertEquals(16f, restoredImg.wrapMarginDp, 0.01f)
+        assertEquals(0.35f, restoredImg.opacity, 0.001f)
+    }
 }

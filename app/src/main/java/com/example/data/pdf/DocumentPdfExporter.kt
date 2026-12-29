@@ -37,8 +37,12 @@ import android.text.style.UnderlineSpan
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
+import com.example.data.media.DocumentImageStorage
+import com.example.domain.engine.ImageLayoutEngine
 import com.example.domain.model.DividerBlock
 import com.example.domain.model.DocumentModel
+import com.example.domain.model.ImageBlock
+import com.example.domain.model.ImageWrapMode
 import com.example.domain.model.ListStyleType
 import com.example.domain.model.PageBreakBlock
 import com.example.domain.model.PageOrientation
@@ -123,7 +127,22 @@ private sealed interface PdfDrawItem {
     ) : PdfDrawItem {
         override val heightPt: Float = 18f
     }
+
+    data class InlineImageItem(
+        val image: ImageBlock,
+        val widthPt: Float,
+        val imageHeightPt: Float
+    ) : PdfDrawItem {
+        override val heightPt: Float
+            get() = imageHeightPt + 12f
+    }
 }
+
+private data class PdfPagePlan(
+    val items: MutableList<PdfDrawItem> = mutableListOf(),
+    val floatingImages: MutableList<ImageBlock> = mutableListOf(),
+    val paragraphSourceByIndex: MutableMap<Int, Pair<ParagraphBlock, String?>> = mutableMapOf()
+)
 
 /**
  * Native Android PDF generation, automatic pagination, live PdfRenderer preview,
@@ -144,13 +163,7 @@ object DocumentPdfExporter {
         val pdfFile = File(exportDir, "${safeBaseName}.pdf")
 
         val setup = document.pageSetup
-        val (baseW, baseH) = when (setup.pageSize) {
-            PageSizePreset.LETTER -> 612 to 792
-            PageSizePreset.A4 -> 595 to 842
-            PageSizePreset.LEGAL -> 612 to 1008
-        }
-        val pageWidth = if (setup.orientation == PageOrientation.LANDSCAPE) baseH else baseW
-        val pageHeight = if (setup.orientation == PageOrientation.LANDSCAPE) baseW else baseH
+        val (pageWidth, pageHeight) = resolvePdfPageSizePt(setup.pageSize, setup.orientation)
 
         val margins = resolveMarginsPt(document, options.marginOption)
         val headerBandPt = if (options.showHeader && options.headerText.isNotBlank()) 24f else 0f
@@ -158,7 +171,7 @@ object DocumentPdfExporter {
 
         val contentLeft = margins.left
         val contentTop = margins.top + headerBandPt
-        val contentWidth = (pageWidth - margins.left - margins.right).coerceAtLeast(180f)
+        val contentWidth = (pageWidth - margins.left - margins.right).coerceAtLeast(160f)
         val contentMaxY = (pageHeight - margins.bottom - footerBandPt).coerceAtLeast(contentTop + 120f)
         val contentHeightBudget = contentMaxY - contentTop
 
@@ -171,17 +184,21 @@ object DocumentPdfExporter {
             android.graphics.Color.blue(quoteColorInt)
         )
 
+        // Scale factor mapping editor canvas dp coordinates into PDF points proportionally
+        val dpToPt = (contentWidth / 340f).coerceIn(0.92f, 1.35f)
+        val printableWidthDpEquiv = (contentWidth / dpToPt).coerceAtLeast(120f)
+
         // Pass 1: Measure every block & partition into exact PDF pages so we know totalPages up front
-        val pages = mutableListOf<MutableList<PdfDrawItem>>()
-        var currentPageItems = mutableListOf<PdfDrawItem>()
+        val pages = mutableListOf<PdfPagePlan>()
+        var currentPage = PdfPagePlan()
         var usedHeight = 0f
         var numberedCounter = 0
 
         for (block in document.blocks) {
             when (block) {
                 is PageBreakBlock -> {
-                    pages.add(currentPageItems)
-                    currentPageItems = mutableListOf()
+                    pages.add(currentPage)
+                    currentPage = PdfPagePlan()
                     usedHeight = 0f
                 }
                 is ParagraphBlock -> {
@@ -203,13 +220,36 @@ object DocumentPdfExporter {
                         quoteAccentColor = quoteColorInt,
                         typefaces = typefaces
                     )
-                    if (currentPageItems.isNotEmpty() && usedHeight + item.heightPt > contentHeightBudget) {
-                        pages.add(currentPageItems)
-                        currentPageItems = mutableListOf()
+                    if (currentPage.items.isNotEmpty() && usedHeight + item.heightPt > contentHeightBudget) {
+                        pages.add(currentPage)
+                        currentPage = PdfPagePlan()
                         usedHeight = 0f
                     }
-                    currentPageItems.add(item)
+                    val idx = currentPage.items.size
+                    currentPage.items.add(item)
+                    currentPage.paragraphSourceByIndex[idx] = block to listMarker
                     usedHeight += item.heightPt
+                }
+                is ImageBlock -> {
+                    numberedCounter = 0
+                    if (block.wrapMode.isFloating) {
+                        currentPage.floatingImages.add(block)
+                    } else {
+                        val scaledW = (block.widthDp * dpToPt).coerceIn(48f, contentWidth)
+                        val scaledH = (block.heightDp * dpToPt).coerceIn(40f, contentHeightBudget * 0.85f)
+                        val item = PdfDrawItem.InlineImageItem(
+                            image = block,
+                            widthPt = scaledW,
+                            imageHeightPt = scaledH
+                        )
+                        if (currentPage.items.isNotEmpty() && usedHeight + item.heightPt > contentHeightBudget) {
+                            pages.add(currentPage)
+                            currentPage = PdfPagePlan()
+                            usedHeight = 0f
+                        }
+                        currentPage.items.add(item)
+                        usedHeight += item.heightPt
+                    }
                 }
                 is TableBlock -> {
                     numberedCounter = 0
@@ -219,30 +259,69 @@ object DocumentPdfExporter {
                         themeFont = setup.themePreset.fontFamily,
                         typefaces = typefaces
                     )
-                    if (currentPageItems.isNotEmpty() && usedHeight + item.heightPt > contentHeightBudget) {
-                        pages.add(currentPageItems)
-                        currentPageItems = mutableListOf()
+                    if (currentPage.items.isNotEmpty() && usedHeight + item.heightPt > contentHeightBudget) {
+                        pages.add(currentPage)
+                        currentPage = PdfPagePlan()
                         usedHeight = 0f
                     }
-                    currentPageItems.add(item)
+                    currentPage.items.add(item)
                     usedHeight += item.heightPt
                 }
                 is DividerBlock -> {
                     numberedCounter = 0
                     val item = PdfDrawItem.DividerItem(dividerColorInt)
-                    if (currentPageItems.isNotEmpty() && usedHeight + item.heightPt > contentHeightBudget) {
-                        pages.add(currentPageItems)
-                        currentPageItems = mutableListOf()
+                    if (currentPage.items.isNotEmpty() && usedHeight + item.heightPt > contentHeightBudget) {
+                        pages.add(currentPage)
+                        currentPage = PdfPagePlan()
                         usedHeight = 0f
                     }
-                    currentPageItems.add(item)
+                    currentPage.items.add(item)
                     usedHeight += item.heightPt
                 }
             }
         }
 
-        if (currentPageItems.isNotEmpty() || pages.isEmpty()) {
-            pages.add(currentPageItems)
+        if (currentPage.items.isNotEmpty() || currentPage.floatingImages.isNotEmpty() || pages.isEmpty()) {
+            pages.add(currentPage)
+        }
+
+        // Pass 1.5: Apply Square & Tight text wrapping exclusions to paragraphs sharing a page with wrapping images
+        pages.forEach { pagePlan ->
+            val wrappingImages = pagePlan.floatingImages.filter { it.wrapMode.wrapsAdjacentText }
+            if (wrappingImages.isNotEmpty()) {
+                var runningYPt = 0f
+                for (i in pagePlan.items.indices) {
+                    val existing = pagePlan.items[i]
+                    val sourcePair = pagePlan.paragraphSourceByIndex[i]
+                    if (existing is PdfDrawItem.ParagraphItem && sourcePair != null) {
+                        val paraTopDp = runningYPt / dpToPt
+                        val paraBottomDp = (runningYPt + existing.heightPt) / dpToPt
+                        val wrapInsets = ImageLayoutEngine.computeParagraphWrapInsets(
+                            paragraphTopDp = paraTopDp,
+                            paragraphBottomDp = paraBottomDp,
+                            floatingImages = wrappingImages,
+                            printableWidthDp = printableWidthDpEquiv
+                        )
+                        if (wrapInsets.leftInsetDp > 0.5f || wrapInsets.rightInsetDp > 0.5f) {
+                            val wrappedItem = buildParagraphItem(
+                                paragraph = sourcePair.first,
+                                contentWidth = contentWidth,
+                                listMarker = sourcePair.second,
+                                quoteAccentColor = quoteColorInt,
+                                typefaces = typefaces,
+                                extraWrapLeftPt = wrapInsets.leftInsetDp * dpToPt,
+                                extraWrapRightPt = wrapInsets.rightInsetDp * dpToPt
+                            )
+                            pagePlan.items[i] = wrappedItem
+                            runningYPt += wrappedItem.heightPt
+                        } else {
+                            runningYPt += existing.heightPt
+                        }
+                    } else {
+                        runningYPt += existing.heightPt
+                    }
+                }
+            }
         }
 
         // Pass 2: Render each page into Android PdfDocument
@@ -251,7 +330,7 @@ object DocumentPdfExporter {
         val headerFooterTypeface = typefaces[setup.themePreset.fontFamily] ?: Typeface.SANS_SERIF
 
         try {
-            pages.forEachIndexed { pageIndex, items ->
+            pages.forEachIndexed { pageIndex, pagePlan ->
                 val pageNumber = pageIndex + 1
                 val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create()
                 val page = pdfDocument.startPage(pageInfo)
@@ -277,9 +356,24 @@ object DocumentPdfExporter {
                     )
                 }
 
-                // Draw page body blocks
+                // LAYER 1 (PDF): Behind-Text Images (watermarks & background art drawn underneath text)
+                pagePlan.floatingImages
+                    .filter { it.wrapMode == ImageWrapMode.BEHIND }
+                    .forEach { img ->
+                        drawFloatingImage(
+                            canvas = canvas,
+                            image = img,
+                            contentLeft = contentLeft,
+                            contentTop = contentTop,
+                            contentWidth = contentWidth,
+                            contentHeightBudget = contentHeightBudget,
+                            dpToPt = dpToPt
+                        )
+                    }
+
+                // LAYER 2 (PDF): Document Flow Items (Paragraphs, In-Line Images, Tables, Dividers)
                 var cursorY = contentTop
-                for (item in items) {
+                for (item in pagePlan.items) {
                     when (item) {
                         is PdfDrawItem.ParagraphItem -> {
                             cursorY += item.spaceBefore
@@ -315,6 +409,24 @@ object DocumentPdfExporter {
                             canvas.restore()
                             cursorY += item.layout.height + item.spaceAfter
                         }
+                        is PdfDrawItem.InlineImageItem -> {
+                            val imgLeft = when (item.image.alignment) {
+                                TextAlignment.LEFT -> contentLeft
+                                TextAlignment.RIGHT -> contentLeft + (contentWidth - item.widthPt).coerceAtLeast(0f)
+                                else -> contentLeft + ((contentWidth - item.widthPt) / 2f).coerceAtLeast(0f)
+                            }
+                            drawImageRect(
+                                canvas = canvas,
+                                image = item.image,
+                                destRect = RectF(
+                                    imgLeft,
+                                    cursorY + 4f,
+                                    imgLeft + item.widthPt,
+                                    cursorY + 4f + item.imageHeightPt
+                                )
+                            )
+                            cursorY += item.heightPt
+                        }
                         is PdfDrawItem.TableItem -> {
                             drawTable(
                                 canvas = canvas,
@@ -337,6 +449,21 @@ object DocumentPdfExporter {
                         }
                     }
                 }
+
+                // LAYER 3 (PDF): Foreground Floating Images (Square, Tight, In Front of Text)
+                pagePlan.floatingImages
+                    .filter { it.wrapMode != ImageWrapMode.BEHIND }
+                    .forEach { img ->
+                        drawFloatingImage(
+                            canvas = canvas,
+                            image = img,
+                            contentLeft = contentLeft,
+                            contentTop = contentTop,
+                            contentWidth = contentWidth,
+                            contentHeightBudget = contentHeightBudget,
+                            dpToPt = dpToPt
+                        )
+                    }
 
                 // Optional Footer & Page Numbers
                 if (options.showFooter || options.showPageNumbers) {
@@ -421,7 +548,40 @@ object DocumentPdfExporter {
         context.startActivity(Intent.createChooser(intent, "Compartir PDF"))
     }
 
-    fun printPdfDocument(context: Context, pdfFile: File, jobName: String) {
+    fun resolvePdfPageSizePt(
+        pageSize: PageSizePreset,
+        orientation: PageOrientation
+    ): Pair<Int, Int> {
+        val widthPt = pageSize.effectiveWidthPt(orientation).roundToInt()
+        val heightPt = pageSize.effectiveHeightPt(orientation).roundToInt()
+        return widthPt to heightPt
+    }
+
+    fun resolvePrintMediaSize(
+        pageSize: PageSizePreset,
+        orientation: PageOrientation
+    ): PrintAttributes.MediaSize {
+        val portraitSize = when (pageSize) {
+            PageSizePreset.A4 -> PrintAttributes.MediaSize.ISO_A4
+            PageSizePreset.LETTER -> PrintAttributes.MediaSize.NA_LETTER
+            PageSizePreset.LEGAL -> PrintAttributes.MediaSize.NA_LEGAL
+            PageSizePreset.EXECUTIVE -> PrintAttributes.MediaSize("NA_EXECUTIVE", "Ejecutivo", 7250, 10500)
+            PageSizePreset.A5 -> PrintAttributes.MediaSize.ISO_A5
+        }
+        return if (orientation == PageOrientation.LANDSCAPE) {
+            portraitSize.asLandscape()
+        } else {
+            portraitSize.asPortrait()
+        }
+    }
+
+    fun printPdfDocument(
+        context: Context,
+        pdfFile: File,
+        jobName: String,
+        pageSize: PageSizePreset = PageSizePreset.A4,
+        orientation: PageOrientation = PageOrientation.PORTRAIT
+    ) {
         val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
         val adapter = object : PrintDocumentAdapter() {
             override fun onLayout(
@@ -461,21 +621,37 @@ object DocumentPdfExporter {
                 }
             }
         }
-        printManager.print(jobName, adapter, PrintAttributes.Builder().build())
+        val printAttributes = PrintAttributes.Builder()
+            .setMediaSize(resolvePrintMediaSize(pageSize, orientation))
+            .build()
+        printManager.print(jobName, adapter, printAttributes)
     }
 
     private fun resolveMarginsPt(document: DocumentModel, option: PdfMarginOption): PdfMarginsPt {
         val setup = document.pageSetup
+        val scale = setup.pageSize.marginScaleFactor
+        val ptPerCm = com.example.domain.model.PageSetup.POINTS_PER_CM
         return when (option) {
             PdfMarginOption.DOCUMENT -> PdfMarginsPt(
-                left = (setup.resolvedLeftMarginDp * 1.45f).coerceIn(28f, 108f),
-                right = (setup.resolvedRightMarginDp * 1.45f).coerceIn(28f, 108f),
-                top = (setup.resolvedTopMarginDp * 1.45f).coerceIn(30f, 108f),
-                bottom = (setup.resolvedBottomMarginDp * 1.45f).coerceIn(30f, 108f)
+                left = setup.resolvedLeftMarginPt,
+                right = setup.resolvedRightMarginPt,
+                top = setup.resolvedTopMarginPt,
+                bottom = setup.resolvedBottomMarginPt
             )
-            PdfMarginOption.NARROW -> PdfMarginsPt(32f, 32f, 36f, 36f)
-            PdfMarginOption.NORMAL -> PdfMarginsPt(56f, 56f, 56f, 56f)
-            PdfMarginOption.WIDE -> PdfMarginsPt(82f, 82f, 70f, 70f)
+            PdfMarginOption.NARROW -> {
+                val m = 1.27f * scale * ptPerCm
+                PdfMarginsPt(m, m, m, m)
+            }
+            PdfMarginOption.NORMAL -> {
+                val h = 3.0f * scale * ptPerCm
+                val v = 2.5f * scale * ptPerCm
+                PdfMarginsPt(h, h, v, v)
+            }
+            PdfMarginOption.WIDE -> {
+                val h = 5.08f * scale * ptPerCm
+                val v = 2.54f * scale * ptPerCm
+                PdfMarginsPt(h, h, v, v)
+            }
         }
     }
 
@@ -493,7 +669,9 @@ object DocumentPdfExporter {
         contentWidth: Float,
         listMarker: String?,
         quoteAccentColor: Int,
-        typefaces: Map<String, Typeface>
+        typefaces: Map<String, Typeface>,
+        extraWrapLeftPt: Float = 0f,
+        extraWrapRightPt: Float = 0f
     ): PdfDrawItem.ParagraphItem {
         val primaryFmt = paragraph.runs.firstOrNull()?.format
         val baseTypeface = typefaces[primaryFmt?.fontFamily ?: DocumentFonts.CALIBRI] ?: Typeface.SANS_SERIF
@@ -507,15 +685,15 @@ object DocumentPdfExporter {
             }
         }
 
-        val totalLeftIndentPt = (paragraph.indentLevel * 18f) + paragraph.leftIndentDp
+        val totalLeftIndentPt = (paragraph.indentLevel * 18f) + paragraph.leftIndentDp + extraWrapLeftPt
         val firstLinePt = paragraph.firstLineIndentDp
         val listExtraPt = if (listMarker != null) 16f else 0f
         val quoteExtraPt = if (paragraph.styleType == ParagraphStyleType.QUOTE) 10f else 0f
 
         val boxStartPt = (if (firstLinePt < 0f) totalLeftIndentPt + firstLinePt else totalLeftIndentPt)
             .coerceAtLeast(0f) + listExtraPt + quoteExtraPt
-        val boxEndPt = paragraph.rightIndentDp.coerceAtLeast(0f)
-        val layoutWidth = (contentWidth - boxStartPt - boxEndPt).roundToInt().coerceAtLeast(100)
+        val boxEndPt = (paragraph.rightIndentDp + extraWrapRightPt).coerceAtLeast(0f)
+        val layoutWidth = (contentWidth - boxStartPt - boxEndPt).roundToInt().coerceAtLeast(80)
 
         val ssb = SpannableStringBuilder()
         if (paragraph.plainText.isEmpty()) {
@@ -847,6 +1025,54 @@ object DocumentPdfExporter {
         if (pageLabel.isNotBlank()) {
             val rightPaint = Paint(leftPaint).apply { textAlign = Paint.Align.RIGHT }
             canvas.drawText(pageLabel, right, baselineY, rightPaint)
+        }
+    }
+
+    private fun drawFloatingImage(
+        canvas: Canvas,
+        image: ImageBlock,
+        contentLeft: Float,
+        contentTop: Float,
+        contentWidth: Float,
+        contentHeightBudget: Float,
+        dpToPt: Float
+    ) {
+        val imgW = (image.widthDp * dpToPt).coerceIn(48f, contentWidth)
+        val imgH = (image.heightDp * dpToPt).coerceIn(40f, contentHeightBudget * 0.9f)
+        val slackX = (contentWidth - imgW).coerceAtLeast(0f)
+        val left = contentLeft + (image.offsetXFraction.coerceIn(0f, 1f) * slackX)
+        val maxY = (contentHeightBudget - imgH).coerceAtLeast(0f)
+        val top = contentTop + (image.offsetYDp * dpToPt).coerceIn(0f, maxY)
+        drawImageRect(
+            canvas = canvas,
+            image = image,
+            destRect = RectF(left, top, left + imgW, top + imgH)
+        )
+    }
+
+    private fun drawImageRect(
+        canvas: Canvas,
+        image: ImageBlock,
+        destRect: RectF
+    ) {
+        val bitmap = DocumentImageStorage.loadScaledBitmap(image.localFilePath, maxDimensionPx = 2048)
+        if (bitmap != null) {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = (image.opacity.coerceIn(0.15f, 1.0f) * 255f).roundToInt()
+            }
+            canvas.drawBitmap(bitmap, null, destRect, paint)
+        } else {
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFFE7ECF4.toInt()
+                style = Paint.Style.FILL
+            }
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFFB8C4D6.toInt()
+                style = Paint.Style.STROKE
+                strokeWidth = 1f
+            }
+            canvas.drawRect(destRect, fillPaint)
+            canvas.drawRect(destRect, borderPaint)
         }
     }
 }

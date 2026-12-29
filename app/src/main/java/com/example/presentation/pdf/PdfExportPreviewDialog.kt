@@ -79,6 +79,8 @@ import com.example.data.pdf.GeneratedPdfResult
 import com.example.data.pdf.PdfExportOptions
 import com.example.data.pdf.PdfMarginOption
 import com.example.domain.model.DocumentModel
+import com.example.domain.model.PageOrientation
+import com.example.domain.model.PageSizePreset
 import com.example.ui.theme.RibbonBorder
 import com.example.ui.theme.RibbonSurface
 import com.example.ui.theme.WordBlueOnPrimary
@@ -90,6 +92,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun PdfExportPreviewDialog(
     document: DocumentModel,
+    onSelectPageSize: (PageSizePreset) -> Unit,
+    onSelectOrientation: (PageOrientation) -> Unit,
     onExportMessage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -198,7 +202,7 @@ fun PdfExportPreviewDialog(
                             )
                             val metaText = generatedResult?.let { res ->
                                 val kb = (res.fileSizeBytes / 1024L).coerceAtLeast(1L)
-                                "${res.pageCount} pág. · $kb KB · ${document.pageSetup.pageSize.labelEs}"
+                                "${res.pageCount} pág. · $kb KB · ${document.pageSetup.pageSize.labelEs} · ${document.pageSetup.orientation.labelEs}"
                             } ?: "Generando documento PDF..."
                             Text(
                                 text = metaText,
@@ -236,7 +240,11 @@ fun PdfExportPreviewDialog(
                                     .fillMaxHeight()
                             )
                             PdfOptionsPanel(
+                                activePageSize = document.pageSetup.pageSize,
+                                activeOrientation = document.pageSetup.orientation,
                                 options = options,
+                                onSelectPageSize = onSelectPageSize,
+                                onSelectOrientation = onSelectOrientation,
                                 onOptionsChange = { options = it },
                                 modifier = Modifier
                                     .weight(0.9f)
@@ -255,7 +263,11 @@ fun PdfExportPreviewDialog(
                             )
                             HorizontalDivider(thickness = 1.dp, color = RibbonBorder)
                             PdfOptionsPanel(
+                                activePageSize = document.pageSetup.pageSize,
+                                activeOrientation = document.pageSetup.orientation,
                                 options = options,
+                                onSelectPageSize = onSelectPageSize,
+                                onSelectOrientation = onSelectOrientation,
                                 onOptionsChange = { options = it },
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -325,7 +337,9 @@ fun PdfExportPreviewDialog(
                                 DocumentPdfExporter.printPdfDocument(
                                     context = context,
                                     pdfFile = file,
-                                    jobName = document.title.removeSuffix(".docx")
+                                    jobName = document.title.removeSuffix(".docx"),
+                                    pageSize = document.pageSetup.pageSize,
+                                    orientation = document.pageSetup.orientation
                                 )
                             }
                         },
@@ -499,7 +513,11 @@ private fun PdfPreviewViewport(
 
 @Composable
 private fun PdfOptionsPanel(
+    activePageSize: PageSizePreset,
+    activeOrientation: PageOrientation,
     options: PdfExportOptions,
+    onSelectPageSize: (PageSizePreset) -> Unit,
+    onSelectOrientation: (PageOrientation) -> Unit,
     onOptionsChange: (PdfExportOptions) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -515,6 +533,56 @@ private fun PdfOptionsPanel(
             style = MaterialTheme.typography.titleSmall,
             color = WordBluePrimary
         )
+
+        // Paper Format Preset selector (synced with editor canvas & PdfPageFormat)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "Formato de papel (${activePageSize.dimensionsSubtitleEs})",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color(0xFF3E4551)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PageSizePreset.entries.forEach { preset ->
+                    FilterChip(
+                        selected = activePageSize == preset,
+                        onClick = { onSelectPageSize(preset) },
+                        label = { Text(preset.shortLabelEs, fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = WordBluePrimary.copy(alpha = 0.14f),
+                            selectedLabelColor = WordBluePrimary
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            if (activePageSize == preset) WordBluePrimary else RibbonBorder
+                        ),
+                        modifier = Modifier.testTag("pdf_page_size_${preset.name.lowercase()}")
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PageOrientation.entries.forEach { orientation ->
+                    FilterChip(
+                        selected = activeOrientation == orientation,
+                        onClick = { onSelectOrientation(orientation) },
+                        label = { Text(orientation.labelEs, fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = WordBluePrimary.copy(alpha = 0.14f),
+                            selectedLabelColor = WordBluePrimary
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            if (activeOrientation == orientation) WordBluePrimary else RibbonBorder
+                        ),
+                        modifier = Modifier.testTag("pdf_orientation_${orientation.name.lowercase()}")
+                    )
+                }
+            }
+        }
 
         // Margin preset selector
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

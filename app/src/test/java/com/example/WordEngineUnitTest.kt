@@ -408,5 +408,267 @@ class WordEngineUnitTest {
         )
     }
 
+    @Test
+    fun cursorTrackingAndDeletionAutoScrollMathBehaveAccurately() {
+        // 1. Deletion detection: single-char Backspace & multi-char selection deletion
+        assertEquals(
+            com.example.presentation.input.CursorChangeCause.DELETION,
+            com.example.presentation.input.CursorAutoScrollCalculator.classifyEditCause(
+                previousText = "Hola mundo",
+                newText = "Hola mund",
+                previousSelection = androidx.compose.ui.text.TextRange(10, 10),
+                newSelection = androidx.compose.ui.text.TextRange(9, 9)
+            )
+        )
+        assertEquals(
+            com.example.presentation.input.CursorChangeCause.DELETION,
+            com.example.presentation.input.CursorAutoScrollCalculator.classifyEditCause(
+                previousText = "Borrar selección completa",
+                newText = "Borrar completa",
+                previousSelection = androidx.compose.ui.text.TextRange(7, 17),
+                newSelection = androidx.compose.ui.text.TextRange(7, 7)
+            )
+        )
+        assertEquals(
+            com.example.presentation.input.CursorChangeCause.TYPING,
+            com.example.presentation.input.CursorAutoScrollCalculator.classifyEditCause(
+                previousText = "Hola",
+                newText = "Hola!",
+                previousSelection = androidx.compose.ui.text.TextRange(4, 4),
+                newSelection = androidx.compose.ui.text.TextRange(5, 5)
+            )
+        )
+
+        // 2. Vertical auto-scroll: comfortable mid-screen produces 0f (no jitter)
+        assertEquals(
+            0f,
+            com.example.presentation.input.CursorAutoScrollCalculator.computeVerticalScrollDeltaPx(
+                caretTopPx = 300f,
+                caretBottomPx = 324f,
+                viewportHeightPx = 800f,
+                cause = com.example.presentation.input.CursorChangeCause.TYPING
+            ),
+            0.01f
+        )
+
+        // 3. Proactive upward auto-scroll on Backspace deletion near top of viewport
+        val deletionUpDelta = com.example.presentation.input.CursorAutoScrollCalculator.computeVerticalScrollDeltaPx(
+            caretTopPx = 60f,
+            caretBottomPx = 84f,
+            viewportHeightPx = 800f,
+            cause = com.example.presentation.input.CursorChangeCause.DELETION
+        )
+        assertTrue(deletionUpDelta < -100f)
+
+        // 4. Proactive downward auto-scroll while typing near bottom of viewport
+        val typingDownDelta = com.example.presentation.input.CursorAutoScrollCalculator.computeVerticalScrollDeltaPx(
+            caretTopPx = 720f,
+            caretBottomPx = 744f,
+            viewportHeightPx = 800f,
+            cause = com.example.presentation.input.CursorChangeCause.TYPING
+        )
+        assertTrue(typingDownDelta > 80f)
+
+        // 5. Horizontal auto-scroll when zoomed in and deleting leftward
+        val horizontalLeftDelta = com.example.presentation.input.CursorAutoScrollCalculator.computeHorizontalScrollDeltaPx(
+            caretLeftPx = 20f,
+            viewportWidthPx = 400f,
+            cause = com.example.presentation.input.CursorChangeCause.DELETION
+        )
+        assertTrue(horizontalLeftDelta < 0f)
+
+        // 6. Document-wide visual line computation across wrapped paragraphs
+        val docLine = com.example.presentation.input.CursorAutoScrollCalculator.computeDocumentLineNumber(
+            orderedParagraphIds = listOf("p1", "p2", "p3"),
+            lineCountsByBlockId = mapOf("p1" to 3, "p2" to 2, "p3" to 4),
+            activeBlockId = "p3",
+            paragraphLineIndex = 1
+        )
+        assertEquals(7, docLine)
+    }
+
+    @Test
+    fun paperFormatPresetsMarginsPaginationAndPdfMappingStayConsistent() {
+        // 1. Default setup is ISO A4 with Word standard margins (2.5 cm vert, 3.0 cm horiz)
+        val defaultSetup = com.example.domain.model.PageSetup()
+        assertEquals(com.example.domain.model.PageSizePreset.A4, defaultSetup.pageSize)
+        assertEquals(210.0f, defaultSetup.pageSize.widthMm, 0.01f)
+        assertEquals(297.0f, defaultSetup.pageSize.heightMm, 0.01f)
+        assertEquals(595.28f, defaultSetup.pageSize.widthPt, 0.01f)
+        assertEquals(841.89f, defaultSetup.pageSize.heightPt, 0.01f)
+        assertEquals(1.414f, defaultSetup.pageSize.heightToWidthRatio, 0.002f)
+        assertEquals(3.0f, defaultSetup.resolvedLeftMarginCm, 0.01f)
+        assertEquals(2.5f, defaultSetup.resolvedTopMarginCm, 0.01f)
+
+        // 2. All 5 standard paper presets expose exact aspect ratios & PDF point sizes
+        assertEquals(5, com.example.domain.model.PageSizePreset.entries.size)
+        assertEquals(1.294f, com.example.domain.model.PageSizePreset.LETTER.heightToWidthRatio, 0.002f)
+        assertEquals(1.647f, com.example.domain.model.PageSizePreset.LEGAL.heightToWidthRatio, 0.002f)
+        assertEquals(1.448f, com.example.domain.model.PageSizePreset.EXECUTIVE.heightToWidthRatio, 0.002f)
+        assertEquals(1.419f, com.example.domain.model.PageSizePreset.A5.heightToWidthRatio, 0.002f)
+
+        assertEquals(
+            595 to 842,
+            com.example.data.pdf.DocumentPdfExporter.resolvePdfPageSizePt(
+                com.example.domain.model.PageSizePreset.A4,
+                com.example.domain.model.PageOrientation.PORTRAIT
+            )
+        )
+        assertEquals(
+            842 to 595,
+            com.example.data.pdf.DocumentPdfExporter.resolvePdfPageSizePt(
+                com.example.domain.model.PageSizePreset.A4,
+                com.example.domain.model.PageOrientation.LANDSCAPE
+            )
+        )
+        assertEquals(
+            612 to 792,
+            com.example.data.pdf.DocumentPdfExporter.resolvePdfPageSizePt(
+                com.example.domain.model.PageSizePreset.LETTER,
+                com.example.domain.model.PageOrientation.PORTRAIT
+            )
+        )
+        assertEquals(
+            612 to 1008,
+            com.example.data.pdf.DocumentPdfExporter.resolvePdfPageSizePt(
+                com.example.domain.model.PageSizePreset.LEGAL,
+                com.example.domain.model.PageOrientation.PORTRAIT
+            )
+        )
+        assertEquals(
+            522 to 756,
+            com.example.data.pdf.DocumentPdfExporter.resolvePdfPageSizePt(
+                com.example.domain.model.PageSizePreset.EXECUTIVE,
+                com.example.domain.model.PageOrientation.PORTRAIT
+            )
+        )
+        assertEquals(
+            420 to 595,
+            com.example.data.pdf.DocumentPdfExporter.resolvePdfPageSizePt(
+                com.example.domain.model.PageSizePreset.A5,
+                com.example.domain.model.PageOrientation.PORTRAIT
+            )
+        )
+
+        // 3. Compact A5 scales margins proportionally smaller than A4
+        val a5Setup = com.example.domain.model.PageSetup(pageSize = com.example.domain.model.PageSizePreset.A5)
+        assertTrue(a5Setup.resolvedLeftMarginCm < defaultSetup.resolvedLeftMarginCm)
+        assertTrue(a5Setup.resolvedTopMarginCm < defaultSetup.resolvedTopMarginCm)
+        assertTrue(a5Setup.usableHeightPt < defaultSetup.usableHeightPt)
+
+        // 4. Changing paper format dynamically recalculates pagination (A5 requires more pages than Legal)
+        val longBlocks = List(18) { idx ->
+            ParagraphBlock(
+                runs = listOf(
+                    TextRun("Párrafo de prueba número ${idx + 1} con contenido extenso para verificar el recálculo dinámico de saltos de página y área útil de escritura.")
+                )
+            )
+        }
+        val a5Pages = PaginationEngine.paginate(
+            DocumentModel(pageSetup = a5Setup, blocks = longBlocks),
+            ViewLayoutMode.PRINT_LAYOUT
+        )
+        val legalPages = PaginationEngine.paginate(
+            DocumentModel(
+                pageSetup = com.example.domain.model.PageSetup(pageSize = com.example.domain.model.PageSizePreset.LEGAL),
+                blocks = longBlocks
+            ),
+            ViewLayoutMode.PRINT_LAYOUT
+        )
+        assertTrue(a5Pages.size > legalPages.size)
+    }
+
+    @Test
+    fun imageResizeWrappingAndJsonPersistenceWorkAccurately() {
+        val sampleImg = com.example.domain.model.ImageBlock(
+            id = "img-1",
+            localFilePath = "/tmp/sample.png",
+            caption = "Diagrama arquitectura",
+            naturalWidthPx = 800,
+            naturalHeightPx = 400, // 2:1 aspect ratio
+            widthDp = 160f,
+            heightDp = 80f,
+            lockAspectRatio = true,
+            wrapMode = com.example.domain.model.ImageWrapMode.SQUARE,
+            offsetXFraction = 0.0f,
+            offsetYDp = 20f,
+            wrapMarginDp = 14f,
+            opacity = 1.0f
+        )
+
+        // 1. Locked aspect ratio corner resize preserves 2:1 proportion
+        val lockedResized = com.example.domain.engine.ImageLayoutEngine.computeResizedGeometry(
+            image = sampleImg,
+            handle = com.example.domain.engine.ImageResizeHandle.BOTTOM_RIGHT,
+            deltaXDp = 40f,
+            deltaYDp = 5f,
+            maxContentWidthDp = 320f
+        )
+        assertEquals(200f, lockedResized.widthDp, 0.5f)
+        assertEquals(100f, lockedResized.heightDp, 0.5f)
+
+        // 2. Free aspect ratio edge resize changes width independently of height
+        val freeResized = com.example.domain.engine.ImageLayoutEngine.computeResizedGeometry(
+            image = sampleImg.copy(lockAspectRatio = false),
+            handle = com.example.domain.engine.ImageResizeHandle.RIGHT,
+            deltaXDp = 50f,
+            deltaYDp = 0f,
+            maxContentWidthDp = 320f
+        )
+        assertEquals(210f, freeResized.widthDp, 0.5f)
+        assertEquals(80f, freeResized.heightDp, 0.5f)
+
+        // 3. Pinch-to-scale scales proportionally within bounds
+        val pinched = com.example.domain.engine.ImageLayoutEngine.computePinchedGeometry(
+            image = sampleImg,
+            scaleFactor = 1.25f,
+            maxContentWidthDp = 320f
+        )
+        assertEquals(200f, pinched.widthDp, 0.5f)
+        assertEquals(100f, pinched.heightDp, 0.5f)
+
+        // 4. Floating drag clamps cleanly inside page bounds
+        val (dragXFrac, dragY) = com.example.domain.engine.ImageLayoutEngine.computeDraggedOffset(
+            image = sampleImg,
+            deltaXDp = 500f,
+            deltaYDp = 40f,
+            maxContentWidthDp = 320f,
+            maxContentHeightDp = 400f
+        )
+        assertEquals(1.0f, dragXFrac, 0.01f)
+        assertEquals(60f, dragY, 0.5f)
+
+        // 5. Text wrapping: Square > Tight > In Front / Behind (= 0)
+        val squareInsets = com.example.domain.engine.ImageLayoutEngine.computeParagraphWrapInsets(
+            paragraphTopDp = 24f,
+            paragraphBottomDp = 44f,
+            floatingImages = listOf(sampleImg),
+            printableWidthDp = 340f
+        )
+        val tightInsets = com.example.domain.engine.ImageLayoutEngine.computeParagraphWrapInsets(
+            paragraphTopDp = 24f,
+            paragraphBottomDp = 44f,
+            floatingImages = listOf(sampleImg.copy(wrapMode = com.example.domain.model.ImageWrapMode.TIGHT)),
+            printableWidthDp = 340f
+        )
+        val inFrontInsets = com.example.domain.engine.ImageLayoutEngine.computeParagraphWrapInsets(
+            paragraphTopDp = 24f,
+            paragraphBottomDp = 44f,
+            floatingImages = listOf(sampleImg.copy(wrapMode = com.example.domain.model.ImageWrapMode.IN_FRONT)),
+            printableWidthDp = 340f
+        )
+        val behindInsets = com.example.domain.engine.ImageLayoutEngine.computeParagraphWrapInsets(
+            paragraphTopDp = 24f,
+            paragraphBottomDp = 44f,
+            floatingImages = listOf(sampleImg.copy(wrapMode = com.example.domain.model.ImageWrapMode.BEHIND)),
+            printableWidthDp = 340f
+        )
+
+        assertTrue(squareInsets.leftInsetDp > 160f)
+        assertTrue(tightInsets.leftInsetDp > 0f && tightInsets.leftInsetDp < squareInsets.leftInsetDp)
+        assertEquals(0f, inFrontInsets.leftInsetDp, 0.01f)
+        assertEquals(0f, behindInsets.leftInsetDp, 0.01f)
+    }
+
     private fun List<TableRowModel>.flatten(): List<TableCellModel> = flatMap { it.cells }
 }

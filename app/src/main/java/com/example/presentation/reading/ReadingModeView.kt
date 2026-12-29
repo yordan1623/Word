@@ -81,6 +81,7 @@ import com.example.R
 import com.example.domain.model.DividerBlock
 import com.example.domain.model.DocumentBlock
 import com.example.domain.model.DocumentPage
+import com.example.domain.model.ImageBlock
 import com.example.domain.model.ListStyleType
 import com.example.domain.model.PageBreakBlock
 import com.example.domain.model.ParagraphBlock
@@ -88,7 +89,9 @@ import com.example.domain.model.ParagraphStyleType
 import com.example.domain.model.TableBlock
 import com.example.domain.model.TableBorderLineType
 import com.example.domain.model.TableBorderStyle
+import com.example.domain.model.TextAlignment
 import com.example.domain.model.TextScript
+import com.example.presentation.components.DocumentImageVisual
 import com.example.presentation.components.toComposeTextAlign
 import com.example.presentation.state.EditorUiState
 import com.example.presentation.state.ReadingNavigationMode
@@ -591,6 +594,24 @@ private fun ReadOnlyBlocksList(
                 thickness = 1.dp,
                 color = accentColor.copy(alpha = 0.35f)
             )
+            is ImageBlock -> {
+                val align = when (block.alignment) {
+                    TextAlignment.LEFT -> Alignment.CenterStart
+                    TextAlignment.RIGHT -> Alignment.CenterEnd
+                    else -> Alignment.Center
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    contentAlignment = align
+                ) {
+                    DocumentImageVisual(
+                        image = block,
+                        zoomScale = textScale.coerceIn(0.85f, 1.25f)
+                    )
+                }
+            }
             is PageBreakBlock -> HorizontalDivider(
                 modifier = Modifier.padding(vertical = 14.dp),
                 thickness = 1.dp,

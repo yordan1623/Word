@@ -4,6 +4,8 @@ import com.example.domain.model.DividerBlock
 import com.example.domain.model.DocumentBlock
 import com.example.domain.model.DocumentModel
 import com.example.domain.model.DocumentThemePreset
+import com.example.domain.model.ImageBlock
+import com.example.domain.model.ImageWrapMode
 import com.example.domain.model.ListStyleType
 import com.example.domain.model.MarginPreset
 import com.example.domain.model.PageBreakBlock
@@ -72,7 +74,7 @@ object DocumentJsonMapper {
         val pageSetup = PageSetup(
             marginPreset = parseEnum(setupObj?.optString("marginPreset"), MarginPreset.NORMAL),
             orientation = parseEnum(setupObj?.optString("orientation"), PageOrientation.PORTRAIT),
-            pageSize = parseEnum(setupObj?.optString("pageSize"), PageSizePreset.LETTER),
+            pageSize = parseEnum(setupObj?.optString("pageSize"), PageSizePreset.A4),
             showRulers = setupObj?.optBoolean("showRulers", true) ?: true,
             themePreset = parseEnum(setupObj?.optString("themePreset"), DocumentThemePreset.OFFICE_CLASSIC),
             pageBackgroundArgb = setupObj?.optLong("pageBackgroundArgb", 0xFFFFFFFFL) ?: 0xFFFFFFFFL,
@@ -173,6 +175,23 @@ object DocumentJsonMapper {
         is DividerBlock -> JSONObject().apply {
             put("type", "divider")
             put("id", block.id)
+        }
+        is ImageBlock -> JSONObject().apply {
+            put("type", "image")
+            put("id", block.id)
+            put("localFilePath", block.localFilePath)
+            put("caption", block.caption)
+            put("naturalWidthPx", block.naturalWidthPx)
+            put("naturalHeightPx", block.naturalHeightPx)
+            put("widthDp", block.widthDp.toDouble())
+            put("heightDp", block.heightDp.toDouble())
+            put("lockAspectRatio", block.lockAspectRatio)
+            put("wrapMode", block.wrapMode.name)
+            put("alignment", block.alignment.name)
+            put("offsetXFraction", block.offsetXFraction.toDouble())
+            put("offsetYDp", block.offsetYDp.toDouble())
+            put("wrapMarginDp", block.wrapMarginDp.toDouble())
+            put("opacity", block.opacity.toDouble())
         }
     }
 
@@ -290,6 +309,22 @@ object DocumentJsonMapper {
             }
             "page_break" -> PageBreakBlock(id = id)
             "divider" -> DividerBlock(id = id)
+            "image" -> ImageBlock(
+                id = id,
+                localFilePath = obj.optString("localFilePath", ""),
+                caption = obj.optString("caption", ""),
+                naturalWidthPx = obj.optInt("naturalWidthPx", 800),
+                naturalHeightPx = obj.optInt("naturalHeightPx", 600),
+                widthDp = obj.optDouble("widthDp", 200.0).toFloat(),
+                heightDp = obj.optDouble("heightDp", 150.0).toFloat(),
+                lockAspectRatio = obj.optBoolean("lockAspectRatio", true),
+                wrapMode = parseEnum(obj.optString("wrapMode"), ImageWrapMode.IN_LINE),
+                alignment = parseEnum(obj.optString("alignment"), TextAlignment.CENTER),
+                offsetXFraction = obj.optDouble("offsetXFraction", 0.08).toFloat(),
+                offsetYDp = obj.optDouble("offsetYDp", 24.0).toFloat(),
+                wrapMarginDp = obj.optDouble("wrapMarginDp", 12.0).toFloat(),
+                opacity = obj.optDouble("opacity", 1.0).toFloat()
+            )
             else -> null
         }
     }

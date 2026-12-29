@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatIndentIncrease
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FormatLineSpacing
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Straighten
@@ -28,9 +29,11 @@ import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.ViewDay
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import java.util.Locale
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -171,19 +174,56 @@ fun DesignRibbonTab(
 
         // GROUP 3: CONFIGURAR PÁGINA
         RibbonGroupSection(title = "Configurar página", showTrailingDivider = false) {
+            val palette = LocalWordPalette.current
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box {
                     RibbonLargeAction(
                         icon = Icons.Filled.Straighten,
                         label = "Márgenes\n${setup.marginPreset.labelEs}",
-                        active = false,
+                        active = setup.hasCustomMargins,
                         testTag = "layout_margins",
                         onClick = { showMargins = true }
                     )
-                    DropdownMenu(expanded = showMargins, onDismissRequest = { showMargins = false }) {
+                    DropdownMenu(
+                        expanded = showMargins,
+                        onDismissRequest = { showMargins = false },
+                        containerColor = palette.ribbonSurfaceElevated,
+                        modifier = Modifier.width(248.dp)
+                    ) {
+                        val scale = setup.pageSize.marginScaleFactor
                         MarginPreset.entries.forEach { preset ->
+                            val isSelected = !setup.hasCustomMargins && setup.marginPreset == preset
+                            val hCm = String.format(Locale.forLanguageTag("es-ES"), "%.1f", preset.horizontalCm * scale)
+                            val vCm = String.format(Locale.forLanguageTag("es-ES"), "%.1f", preset.verticalCm * scale)
                             DropdownMenuItem(
-                                text = { Text(preset.labelEs) },
+                                modifier = Modifier
+                                    .background(if (isSelected) palette.ribbonActiveBg.copy(alpha = 0.55f) else Color.Transparent)
+                                    .testTag("margin_preset_${preset.name.lowercase()}"),
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = preset.labelEs,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) palette.ribbonAccentText else palette.ribbonIconDefault,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = "Sup/Inf $vCm cm · Izq/Der $hCm cm",
+                                            color = palette.ribbonIconMuted,
+                                            fontSize = 10.5.sp
+                                        )
+                                    }
+                                },
+                                trailingIcon = {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = null,
+                                            tint = palette.ribbonAccentText,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                },
                                 onClick = {
                                     showMargins = false
                                     actions.onSelectMarginPreset(preset)
@@ -212,15 +252,50 @@ fun DesignRibbonTab(
                 Box {
                     RibbonLargeAction(
                         icon = Icons.Filled.ViewDay,
-                        label = "Tamaño\n${setup.pageSize.name}",
+                        label = "Tamaño\n${setup.pageSize.shortLabelEs}",
                         active = false,
                         testTag = "layout_page_size",
                         onClick = { showPageSize = true }
                     )
-                    DropdownMenu(expanded = showPageSize, onDismissRequest = { showPageSize = false }) {
+                    DropdownMenu(
+                        expanded = showPageSize,
+                        onDismissRequest = { showPageSize = false },
+                        containerColor = palette.ribbonSurfaceElevated,
+                        modifier = Modifier.width(276.dp)
+                    ) {
                         PageSizePreset.entries.forEach { size ->
+                            val isSelected = setup.pageSize == size
                             DropdownMenuItem(
-                                text = { Text(size.labelEs) },
+                                modifier = Modifier
+                                    .background(if (isSelected) palette.ribbonActiveBg.copy(alpha = 0.55f) else Color.Transparent)
+                                    .testTag("page_size_${size.name.lowercase()}"),
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = size.shortLabelEs,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) palette.ribbonAccentText else palette.ribbonIconDefault,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = size.dimensionsSubtitleEs,
+                                            color = palette.ribbonIconMuted,
+                                            fontSize = 10.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                },
+                                trailingIcon = {
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = null,
+                                            tint = palette.ribbonAccentText,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                },
                                 onClick = {
                                     showPageSize = false
                                     actions.onSelectPageSize(size)

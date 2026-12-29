@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,14 +41,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextLayoutResult
@@ -57,14 +67,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.command.CommandSource
 import com.example.domain.command.EditorCommand
 import com.example.domain.command.EditorCommandDispatcher
+import com.example.domain.engine.ImageLayoutEngine
 import com.example.domain.model.DividerBlock
 import com.example.domain.model.DocumentBlock
 import com.example.domain.model.DocumentPage
+import com.example.domain.model.ImageBlock
+import com.example.domain.model.ImageWrapMode
 import com.example.domain.model.ListStyleType
 import com.example.domain.model.PageBreakBlock
 import com.example.domain.model.PageOrientation
@@ -72,14 +86,21 @@ import com.example.domain.model.ParagraphBlock
 import com.example.domain.model.ParagraphStyleType
 import com.example.domain.model.SearchMatch
 import com.example.domain.model.TableBlock
+import com.example.domain.model.TextAlignment
 import com.example.domain.model.ViewLayoutMode
+import com.example.presentation.input.CursorAutoScrollCalculator
+import com.example.presentation.input.CursorChangeCause
+import com.example.presentation.input.DocumentCursorScrollController
 import com.example.presentation.input.EditorGestureContainer
 import com.example.presentation.input.paragraphQuickGestures
+import com.example.presentation.input.rememberDocumentCursorScrollController
 import com.example.presentation.state.ActiveSelection
 import com.example.presentation.state.EditorUiState
 import com.example.ui.theme.DocumentFonts
 import com.example.ui.theme.LocalWordPalette
 import com.example.ui.theme.WordBlueLight
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 data class DocumentCanvasCallbacks(
     val onParagraphTextChanged: (blockId: String, newText: String, selection: TextRange) -> Unit,
@@ -93,7 +114,8 @@ data class DocumentCanvasCallbacks(
     val commandDispatcher: EditorCommandDispatcher,
     val onGestureFeedback: (String) -> Unit,
     val onOpenContextMenu: () -> Unit,
-    val tableCallbacks: TableEditorCallbacks
+    val tableCallbacks: TableEditorCallbacks,
+    val imageCallbacks: ImageEditorCallbacks
 )
 
 private data class LiveParagraphIndentPreview(
@@ -108,13 +130,41 @@ fun DocumentCanvas(
     uiState: EditorUiState,
     callbacks: DocumentCanvasCallbacks,
     forceHideRulers: Boolean = false,
+    cursorController: DocumentCursorScrollController? = null,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
     val zoomScale = uiState.zoomPercent / 100f
     val setup = uiState.document.pageSetup
-    val listState = rememberLazyListState()
-    val hScrollState = rememberScrollState()
+    val fallbackListState = rememberLazyListState()
+    val fallbackHScrollState = rememberScrollState()
+    val fallbackController = rememberDocumentCursorScrollController(fallbackListState, fallbackHScrollState)
+    val activeCursorController = cursorController ?: fallbackController
+    val listState = activeCursorController.listState
+    val hScrollState = activeCursorController.horizontalScrollState
+
+    // Keep cursor controller synced with document paragraph order & block-to-page mapping
+    val orderedParagraphIds = remember(uiState.document.blocks) {
+        uiState.document.blocks.filterIsInstance<ParagraphBlock>().map { it.id }
+    }
+    val blockToPageIndex = remember(uiState.pages) {
+        buildMap {
+            uiState.pages.forEachIndexed { pageIdx, page ->
+                page.blocks.forEach { block -> put(block.id, pageIdx) }
+            }
+        }
+    }
+    LaunchedEffect(orderedParagraphIds, blockToPageIndex) {
+        activeCursorController.updateDocumentStructure(orderedParagraphIds, blockToPageIndex)
+    }
+
+    // Ensure the page containing the active block scrolls into view on programmatic jumps / merges
+    LaunchedEffect(uiState.selection.blockId, uiState.selectionCommandEpoch) {
+        val targetBlockId = uiState.selection.blockId ?: return@LaunchedEffect
+        if (uiState.selectionCommandEpoch > 0L) {
+            activeCursorController.ensureBlockPageVisible(targetBlockId)
+        }
+    }
 
     val firstVisiblePage by remember {
         derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceIn(1, uiState.pages.size.coerceAtLeast(1)) }
@@ -175,18 +225,25 @@ fun DocumentCanvas(
         val viewportWidth = (maxWidth - verticalRulerWidth).coerceAtLeast(200.dp)
         val viewportHeight = (maxHeight - horizontalRulerHeight).coerceAtLeast(240.dp)
 
-        val basePageWidth = when (setup.orientation) {
+        val referenceWidthMm = if (setup.orientation == PageOrientation.LANDSCAPE) {
+            com.example.domain.model.PageSizePreset.A4.heightMm
+        } else {
+            com.example.domain.model.PageSizePreset.A4.widthMm
+        }
+        val maxReferenceWidth = when (setup.orientation) {
             PageOrientation.PORTRAIT -> (viewportWidth - 20.dp).coerceAtMost(560.dp)
             PageOrientation.LANDSCAPE -> (viewportWidth - 16.dp).coerceAtMost(740.dp)
         }
-        val scaledPageWidth = (basePageWidth * zoomScale).coerceAtLeast(240.dp)
+        val physicalWidthScale = (setup.pageSize.effectiveWidthMm(setup.orientation) / referenceWidthMm)
+            .coerceIn(0.74f, 1.06f)
+        val basePageWidth = (maxReferenceWidth * physicalWidthScale).coerceAtLeast(240.dp)
+        val scaledPageWidth = (basePageWidth * zoomScale).coerceAtLeast(220.dp)
         val needsHorizontalScroll = scaledPageWidth > viewportWidth - 12.dp
 
         val minPageHeight = when {
-            uiState.viewMode == ViewLayoutMode.CONTINUOUS_FLOW -> viewportHeight - 24.dp
-            setup.orientation == PageOrientation.LANDSCAPE -> scaledPageWidth * 0.72f
-            else -> scaledPageWidth / setup.pageSize.aspectRatio
-        }.coerceAtLeast(420.dp)
+            uiState.viewMode == ViewLayoutMode.CONTINUOUS_FLOW -> (viewportHeight - 24.dp).coerceAtLeast(360.dp)
+            else -> (scaledPageWidth / setup.pageSize.effectiveAspectRatio(setup.orientation)).coerceAtLeast(280.dp)
+        }
 
         val rulerGeometry = with(density) {
             val viewportWidthPx = viewportWidth.toPx()
@@ -202,7 +259,8 @@ fun DocumentCanvas(
                 pageTopPx = 12.dp.toPx(),
                 pageHeightPx = minPageHeight.toPx(),
                 zoomScale = zoomScale,
-                orientation = setup.orientation
+                orientation = setup.orientation,
+                pageSize = setup.pageSize
             )
         }
 
@@ -284,7 +342,7 @@ fun DocumentCanvas(
                                 handle = handle,
                                 isHorizontalGuide = false,
                                 positionPx = guideX,
-                                measurementLabel = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(initialVal, basePageWidth.value, setup.orientation)}"
+                                measurementLabel = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(initialVal, basePageWidth.value, setup.orientation, setup.pageSize)}"
                             )
                         },
                         onLeftMarginPreview = { nextDp, guideX, label ->
@@ -334,7 +392,7 @@ fun DocumentCanvas(
                                 handle = handle,
                                 isHorizontalGuide = true,
                                 positionPx = guideY,
-                                measurementLabel = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(initialVal, basePageWidth.value, setup.orientation)}"
+                                measurementLabel = "${handle.labelEs}: ${RulerMeasurementFormatter.formatCm(initialVal, basePageWidth.value, setup.orientation, setup.pageSize)}"
                             )
                         },
                         onTopMarginPreview = { nextDp, guideY, label ->
@@ -362,6 +420,9 @@ fun DocumentCanvas(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .onGloballyPositioned { coords ->
+                                activeCursorController.updateViewportCoordinates(coords)
+                            }
                             .then(if (needsHorizontalScroll) Modifier.horizontalScroll(hScrollState) else Modifier)
                     ) {
                         LazyColumn(
@@ -404,6 +465,7 @@ fun DocumentCanvas(
                                     liveIndentOverride = liveIndentOverride,
                                     searchMatches = uiState.searchMatches,
                                     listNumberMap = listNumberMap,
+                                    cursorController = activeCursorController,
                                     callbacks = callbacks
                                 )
                             }
@@ -485,8 +547,29 @@ private fun DocumentPageSheet(
     liveIndentOverride: LiveParagraphIndentPreview?,
     searchMatches: List<SearchMatch>,
     listNumberMap: Map<String, Int>,
+    cursorController: DocumentCursorScrollController,
     callbacks: DocumentCanvasCallbacks
 ) {
+    val density = LocalDensity.current
+    val safeZoom = zoomScale.coerceAtLeast(0.4f)
+    val printableWidthUnscaledDp = (
+        (pageWidthDp.value - leftMarginDp.value - rightMarginDp.value) / safeZoom
+        ).coerceAtLeast(120f)
+    val printableHeightUnscaledDp = (
+        (minPageHeightDp.value - topMarginDp.value - bottomMarginDp.value) / safeZoom
+        ).coerceAtLeast(220f)
+
+    // Live transient preview during 2D floating drag, pinch-to-scale, or 8-handle resize
+    var liveImagePreview by remember(page.pageNumber) { mutableStateOf<ImageBlock?>(null) }
+
+    val floatingImages = page.blocks
+        .filterIsInstance<ImageBlock>()
+        .filter { it.wrapMode.isFloating }
+        .map { if (liveImagePreview?.id == it.id) liveImagePreview!! else it }
+    val behindImages = floatingImages.filter { it.wrapMode == ImageWrapMode.BEHIND }
+    val foregroundFloatingImages = floatingImages.filter { it.wrapMode != ImageWrapMode.BEHIND }
+    val wrappingImages = floatingImages.filter { it.wrapMode.wrapsAdjacentText }
+
     Surface(
         color = pageBackgroundColor,
         shape = RoundedCornerShape(if (viewMode == ViewLayoutMode.PRINT_LAYOUT) 2.dp else 4.dp),
@@ -500,7 +583,7 @@ private fun DocumentPageSheet(
             )
             .testTag("document_page_${page.pageNumber}")
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
@@ -510,111 +593,260 @@ private fun DocumentPageSheet(
                     bottom = bottomMarginDp
                 )
         ) {
-            page.blocks.forEach { block ->
-                when (block) {
-                    is ParagraphBlock -> {
-                        val blockMatches = remember(searchMatches, block.id) {
-                            searchMatches.filter { it.blockId == block.id && it.cellId == null }
-                        }
-                        val effectiveParagraph = if (liveIndentOverride != null && liveIndentOverride.blockId == block.id) {
-                            block.copy(
-                                leftIndentDp = liveIndentOverride.leftIndentDp,
-                                firstLineIndentDp = liveIndentOverride.firstLineIndentDp,
-                                rightIndentDp = liveIndentOverride.rightIndentDp
-                            )
-                        } else {
-                            block
-                        }
-                        val isBlockSelected = activeSelection.blockId == block.id && activeSelection.cellId == null
-                        ParagraphBlockEditor(
-                            paragraph = effectiveParagraph,
-                            zoomScale = zoomScale,
-                            quoteAccentColor = themeAccentColor,
-                            listIndex = listNumberMap[block.id],
-                            searchMatches = blockMatches,
-                            isSelectedBlock = isBlockSelected,
-                            programmaticSelectionRange = if (isBlockSelected) {
-                                TextRange(activeSelection.startOffset, activeSelection.endOffset)
-                            } else null,
-                            selectionCommandEpoch = selectionCommandEpoch,
-                            onTextChange = { newText, sel ->
-                                callbacks.onParagraphTextChanged(block.id, newText, sel)
-                            },
-                            onSelectionChange = { sel ->
-                                callbacks.onParagraphSelectionChanged(block.id, sel)
-                            },
-                            onSplitAt = { offset ->
-                                callbacks.onSplitParagraph(block.id, offset)
-                            },
-                            onDoubleTapWord = { offset ->
-                                callbacks.commandDispatcher.dispatch(
-                                    EditorCommand.SelectWordAtOffset(block.id, offset),
-                                    CommandSource.TOUCH_GESTURE
-                                )
-                                callbacks.onGestureFeedback("Palabra seleccionada")
-                            },
-                            onTripleTapParagraph = {
-                                callbacks.commandDispatcher.dispatch(
-                                    EditorCommand.SelectParagraph(block.id),
-                                    CommandSource.TOUCH_GESTURE
-                                )
-                                callbacks.onGestureFeedback("Párrafo seleccionado")
-                            },
-                            onLongPressContext = { offset ->
-                                if (!isBlockSelected || activeSelection.startOffset == activeSelection.endOffset) {
-                                    callbacks.onParagraphSelectionChanged(block.id, TextRange(offset, offset))
-                                }
-                                callbacks.onOpenContextMenu()
+            // LAYER 1: Behind-Text Images (watermarks & background art rendered underneath paragraphs)
+            behindImages.forEach { img ->
+                val slackX = (printableWidthUnscaledDp - img.widthDp).coerceAtLeast(0f)
+                val xPx = with(density) { ((img.offsetXFraction * slackX) * zoomScale).dp.roundToPx() }
+                val yPx = with(density) { (img.offsetYDp * zoomScale).dp.roundToPx() }
+                DocumentImageVisual(
+                    image = img,
+                    zoomScale = zoomScale,
+                    modifier = Modifier
+                        .offset { IntOffset(xPx, yPx) }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { callbacks.imageCallbacks.onSelectImage(img.id) }
+                        )
+                )
+            }
+
+            // LAYER 2: Primary Document Flow (Paragraphs with live Square/Tight wrap insets, In-Line Images, Tables)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                var runningYDp = 0f
+                page.blocks.forEach { block ->
+                    when (block) {
+                        is ParagraphBlock -> {
+                            val blockMatches = remember(searchMatches, block.id) {
+                                searchMatches.filter { it.blockId == block.id && it.cellId == null }
                             }
+                            val effectiveParagraph = if (liveIndentOverride != null && liveIndentOverride.blockId == block.id) {
+                                block.copy(
+                                    leftIndentDp = liveIndentOverride.leftIndentDp,
+                                    firstLineIndentDp = liveIndentOverride.firstLineIndentDp,
+                                    rightIndentDp = liveIndentOverride.rightIndentDp
+                                )
+                            } else {
+                                block
+                            }
+                            val estHeightDp = estimateCanvasParagraphHeightDp(effectiveParagraph, printableWidthUnscaledDp)
+                            val wrapInsets = ImageLayoutEngine.computeParagraphWrapInsets(
+                                paragraphTopDp = runningYDp,
+                                paragraphBottomDp = runningYDp + estHeightDp,
+                                floatingImages = wrappingImages,
+                                printableWidthDp = printableWidthUnscaledDp
+                            )
+                            runningYDp += estHeightDp
+
+                            val isBlockSelected = activeSelection.blockId == block.id && activeSelection.cellId == null
+                            ParagraphBlockEditor(
+                                paragraph = effectiveParagraph,
+                                zoomScale = zoomScale,
+                                quoteAccentColor = themeAccentColor,
+                                listIndex = listNumberMap[block.id],
+                                searchMatches = blockMatches,
+                                isSelectedBlock = isBlockSelected,
+                                programmaticSelectionRange = if (isBlockSelected) {
+                                    TextRange(activeSelection.startOffset, activeSelection.endOffset)
+                                } else null,
+                                selectionCommandEpoch = selectionCommandEpoch,
+                                cursorController = cursorController,
+                                extraWrapLeftDp = wrapInsets.leftInsetDp,
+                                extraWrapRightDp = wrapInsets.rightInsetDp,
+                                onTextChange = { newText, sel ->
+                                    callbacks.onParagraphTextChanged(block.id, newText, sel)
+                                },
+                                onSelectionChange = { sel ->
+                                    callbacks.onParagraphSelectionChanged(block.id, sel)
+                                },
+                                onSplitAt = { offset ->
+                                    callbacks.onSplitParagraph(block.id, offset)
+                                },
+                                onMergeWithPrevious = {
+                                    callbacks.onMergeWithPrevious(block.id)
+                                },
+                                onDoubleTapWord = { offset ->
+                                    callbacks.commandDispatcher.dispatch(
+                                        EditorCommand.SelectWordAtOffset(block.id, offset),
+                                        CommandSource.TOUCH_GESTURE
+                                    )
+                                    callbacks.onGestureFeedback("Palabra seleccionada")
+                                },
+                                onTripleTapParagraph = {
+                                    callbacks.commandDispatcher.dispatch(
+                                        EditorCommand.SelectParagraph(block.id),
+                                        CommandSource.TOUCH_GESTURE
+                                    )
+                                    callbacks.onGestureFeedback("Párrafo seleccionado")
+                                },
+                                onLongPressContext = { offset ->
+                                    if (!isBlockSelected || activeSelection.startOffset == activeSelection.endOffset) {
+                                        callbacks.onParagraphSelectionChanged(block.id, TextRange(offset, offset))
+                                    }
+                                    callbacks.onOpenContextMenu()
+                                }
+                            )
+                        }
+                        is ImageBlock -> {
+                            if (block.wrapMode == ImageWrapMode.IN_LINE) {
+                                val effectiveInline = if (liveImagePreview?.id == block.id) liveImagePreview!! else block
+                                val boxAlign = when (effectiveInline.alignment) {
+                                    TextAlignment.LEFT -> Alignment.CenterStart
+                                    TextAlignment.RIGHT -> Alignment.CenterEnd
+                                    else -> Alignment.Center
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = (2f * zoomScale).dp),
+                                    contentAlignment = boxAlign
+                                ) {
+                                    InteractiveImageFrame(
+                                        image = block,
+                                        isSelected = activeSelection.blockId == block.id,
+                                        zoomScale = zoomScale,
+                                        maxContentWidthDp = printableWidthUnscaledDp,
+                                        maxContentHeightDp = printableHeightUnscaledDp,
+                                        renderBitmap = true,
+                                        onSelect = { callbacks.imageCallbacks.onSelectImage(block.id) },
+                                        onLiveGeometryChange = { liveImagePreview = it },
+                                        onCommitGeometry = { w, h, fx, fy ->
+                                            callbacks.imageCallbacks.onCommitGeometry(block.id, w, h, fx, fy)
+                                        }
+                                    )
+                                }
+                                runningYDp += effectiveInline.heightDp + 16f
+                            }
+                        }
+                        is TableBlock -> {
+                            TableBlockEditor(
+                                table = block,
+                                zoomScale = zoomScale,
+                                isTableSelected = activeSelection.blockId == block.id,
+                                selectedCellId = activeSelection.cellId,
+                                callbacks = callbacks.tableCallbacks
+                            )
+                            runningYDp += (block.rows.size * 34f) + 28f
+                        }
+                        is DividerBlock -> {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = (10f * zoomScale).dp),
+                                thickness = 1.dp,
+                                color = themeAccentColor.copy(alpha = 0.35f)
+                            )
+                            runningYDp += 22f
+                        }
+                        is PageBreakBlock -> Unit
+                    }
+                }
+
+                // Interactive bottom whitespace tap target to append a fresh paragraph cleanly
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = callbacks.onAppendEmptyParagraph
+                        )
+                )
+
+                // Subtle Print Layout page footer indicator
+                if (viewMode == ViewLayoutMode.PRINT_LAYOUT && page.totalPages > 1) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.BottomEnd
+                    ) {
+                        Text(
+                            text = "${page.pageNumber} / ${page.totalPages}",
+                            color = Color(0xFF9AA3B0),
+                            fontSize = (9.5f * zoomScale).sp
                         )
                     }
-                    is TableBlock -> {
-                        TableBlockEditor(
-                            table = block,
-                            zoomScale = zoomScale,
-                            isTableSelected = activeSelection.blockId == block.id,
-                            selectedCellId = activeSelection.cellId,
-                            callbacks = callbacks.tableCallbacks
-                        )
-                    }
-                    is DividerBlock -> {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = (10f * zoomScale).dp),
-                            thickness = 1.dp,
-                            color = themeAccentColor.copy(alpha = 0.35f)
-                        )
-                    }
-                    is PageBreakBlock -> Unit
                 }
             }
 
-            // Interactive bottom whitespace tap target to append a fresh paragraph cleanly
-            Spacer(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(64.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = callbacks.onAppendEmptyParagraph
-                    )
-            )
+            // LAYER 3: Foreground Floating Images (Square, Tight, In Front) + Interactive Handle Overlay for Behind Images
+            foregroundFloatingImages.forEach { img ->
+                val sourceBlock = page.blocks.filterIsInstance<ImageBlock>().firstOrNull { it.id == img.id } ?: img
+                val slackX = (printableWidthUnscaledDp - img.widthDp).coerceAtLeast(0f)
+                val padPx = with(density) { IMAGE_HANDLE_PAD_DP.roundToPx() }
+                val xPx = with(density) { ((img.offsetXFraction * slackX) * zoomScale).dp.roundToPx() } - padPx
+                val yPx = with(density) { (img.offsetYDp * zoomScale).dp.roundToPx() } - padPx
+                InteractiveImageFrame(
+                    image = sourceBlock,
+                    isSelected = activeSelection.blockId == img.id,
+                    zoomScale = zoomScale,
+                    maxContentWidthDp = printableWidthUnscaledDp,
+                    maxContentHeightDp = printableHeightUnscaledDp,
+                    renderBitmap = true,
+                    onSelect = { callbacks.imageCallbacks.onSelectImage(img.id) },
+                    onLiveGeometryChange = { liveImagePreview = it },
+                    onCommitGeometry = { w, h, fx, fy ->
+                        callbacks.imageCallbacks.onCommitGeometry(img.id, w, h, fx, fy)
+                    },
+                    modifier = Modifier.offset { IntOffset(xPx, yPx) }
+                )
+            }
 
-            // Subtle Print Layout page footer indicator
-            if (viewMode == ViewLayoutMode.PRINT_LAYOUT && page.totalPages > 1) {
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.BottomEnd
-                ) {
-                    Text(
-                        text = "${page.pageNumber} / ${page.totalPages}",
-                        color = Color(0xFF9AA3B0),
-                        fontSize = (9.5f * zoomScale).sp
+            // Behind-Text interactive controls overlay: allows selecting & dragging Behind images even under dense text
+            behindImages.forEach { img ->
+                val sourceBlock = page.blocks.filterIsInstance<ImageBlock>().firstOrNull { it.id == img.id } ?: img
+                val slackX = (printableWidthUnscaledDp - img.widthDp).coerceAtLeast(0f)
+                val isSelected = activeSelection.blockId == img.id
+                if (isSelected) {
+                    val padPx = with(density) { IMAGE_HANDLE_PAD_DP.roundToPx() }
+                    val xPx = with(density) { ((img.offsetXFraction * slackX) * zoomScale).dp.roundToPx() } - padPx
+                    val yPx = with(density) { (img.offsetYDp * zoomScale).dp.roundToPx() } - padPx
+                    InteractiveImageFrame(
+                        image = sourceBlock,
+                        isSelected = true,
+                        zoomScale = zoomScale,
+                        maxContentWidthDp = printableWidthUnscaledDp,
+                        maxContentHeightDp = printableHeightUnscaledDp,
+                        renderBitmap = false,
+                        onSelect = { callbacks.imageCallbacks.onSelectImage(img.id) },
+                        onLiveGeometryChange = { liveImagePreview = it },
+                        onCommitGeometry = { w, h, fx, fy ->
+                            callbacks.imageCallbacks.onCommitGeometry(img.id, w, h, fx, fy)
+                        },
+                        modifier = Modifier.offset { IntOffset(xPx, yPx) }
                     )
+                } else {
+                    val xPx = with(density) { ((img.offsetXFraction * slackX) * zoomScale).dp.roundToPx() }
+                    val yPx = with(density) { (img.offsetYDp * zoomScale).dp.roundToPx() }
+                    Surface(
+                        color = Color(0x99183B73),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .offset { IntOffset(xPx, yPx) }
+                            .clickable { callbacks.imageCallbacks.onSelectImage(img.id) }
+                            .testTag("select_behind_image_${img.id}")
+                    ) {
+                        Text(
+                            text = "Fondo",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+private fun estimateCanvasParagraphHeightDp(paragraph: ParagraphBlock, printableWidthDp: Float): Float {
+    val maxFont = paragraph.runs.maxOfOrNull { it.format.fontSizePt } ?: 12f
+    val charWidthDp = (maxFont * 0.56f).coerceAtLeast(4.5f)
+    val effectiveW = (printableWidthDp - paragraph.leftIndentDp - paragraph.rightIndentDp - (paragraph.indentLevel * 18f))
+        .coerceAtLeast(80f)
+    val charsPerLine = (effectiveW / charWidthDp).toInt().coerceAtLeast(16)
+    val textLen = paragraph.plainText.length.coerceAtLeast(1)
+    val lines = ceil(textLen.toDouble() / charsPerLine.toDouble()).toInt().coerceAtLeast(1)
+    return lines * (maxFont * 1.38f * paragraph.lineSpacing) + paragraph.spaceBeforeDp + paragraph.spaceAfterDp
 }
 
 @Composable
@@ -627,9 +859,13 @@ private fun ParagraphBlockEditor(
     isSelectedBlock: Boolean,
     programmaticSelectionRange: TextRange?,
     selectionCommandEpoch: Long,
+    cursorController: DocumentCursorScrollController,
+    extraWrapLeftDp: Float = 0f,
+    extraWrapRightDp: Float = 0f,
     onTextChange: (String, TextRange) -> Unit,
     onSelectionChange: (TextRange) -> Unit,
     onSplitAt: (Int) -> Unit,
+    onMergeWithPrevious: () -> Unit,
     onDoubleTapWord: (Int) -> Unit,
     onTripleTapParagraph: () -> Unit,
     onLongPressContext: (Int) -> Unit
@@ -639,27 +875,73 @@ private fun ParagraphBlockEditor(
     val plainText = paragraph.plainText
     val focusRequester = remember(paragraph.id) { FocusRequester() }
     var textLayoutResult by remember(paragraph.id) { mutableStateOf<TextLayoutResult?>(null) }
+    var textFieldCoords by remember(paragraph.id) { mutableStateOf<LayoutCoordinates?>(null) }
+    var isFocused by remember(paragraph.id) { mutableStateOf(false) }
+    var pendingScrollCause by remember(paragraph.id) { mutableStateOf<CursorChangeCause?>(null) }
     var textFieldValue by remember(paragraph.id) {
         mutableStateOf(TextFieldValue(text = plainText, selection = TextRange(plainText.length)))
     }
 
-    // Keep TextFieldValue synced when external domain actions (Undo, Redo, Replace, Case, Paste) mutate plainText
+    // Keep TextFieldValue synced when external domain actions (Undo, Redo, Replace, Case, Paste, Merge) mutate plainText
     if (textFieldValue.text != plainText) {
+        val previousLen = textFieldValue.text.length
         val clampedStart = textFieldValue.selection.start.coerceIn(0, plainText.length)
         val clampedEnd = textFieldValue.selection.end.coerceIn(0, plainText.length)
         textFieldValue = textFieldValue.copy(
             text = plainText,
             selection = TextRange(clampedStart, clampedEnd)
         )
+        if (isFocused || isSelectedBlock) {
+            pendingScrollCause = if (plainText.length < previousLen) {
+                CursorChangeCause.DELETION
+            } else {
+                CursorChangeCause.TYPING
+            }
+        }
     }
 
-    // Sync programmatic selections & keyboard navigation (Double-Tap word, Triple-Tap, Ctrl+A, Home/End, Word Jump)
+    // Sync programmatic selections, splits, Backspace merges, & keyboard navigation
     LaunchedEffect(selectionCommandEpoch, isSelectedBlock) {
         if (isSelectedBlock && selectionCommandEpoch > 0L && programmaticSelectionRange != null) {
             val s = programmaticSelectionRange.start.coerceIn(0, plainText.length)
             val e = programmaticSelectionRange.end.coerceIn(0, plainText.length)
+            val previousLen = textFieldValue.text.length
             textFieldValue = textFieldValue.copy(text = plainText, selection = TextRange(s, e))
+            pendingScrollCause = when {
+                plainText.length < previousLen -> CursorChangeCause.DELETION
+                s == 0 && e == 0 && plainText.isEmpty() -> CursorChangeCause.PARAGRAPH_SPLIT
+                s == e && s > 0 && plainText.length > previousLen -> CursorChangeCause.PARAGRAPH_MERGE
+                else -> CursorChangeCause.NAVIGATION
+            }
             runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    // Real-time cursor tracking & smooth auto-scroll whenever active caret/layout updates
+    LaunchedEffect(
+        isSelectedBlock,
+        isFocused,
+        textFieldValue.text,
+        textFieldValue.selection,
+        textLayoutResult,
+        textFieldCoords,
+        pendingScrollCause
+    ) {
+        val layout = textLayoutResult ?: return@LaunchedEffect
+        if (!isSelectedBlock && !isFocused) return@LaunchedEffect
+
+        val cause = pendingScrollCause
+        cursorController.onCaretMeasured(
+            blockId = paragraph.id,
+            selection = textFieldValue.selection,
+            textLength = textFieldValue.text.length,
+            textLayoutResult = layout,
+            textFieldCoords = textFieldCoords,
+            cause = cause ?: CursorChangeCause.NAVIGATION,
+            autoScroll = cause != null
+        )
+        if (cause != null) {
+            pendingScrollCause = null
         }
     }
 
@@ -667,14 +949,14 @@ private fun ParagraphBlockEditor(
     val baseFontPt = (primaryRunFormat?.fontSizePt ?: 12f) * zoomScale
     val baseLineHeight = (baseFontPt * 1.32f * paragraph.lineSpacing).sp
 
-    val totalLeftIndentDp = (paragraph.indentLevel * 18f) + paragraph.leftIndentDp
+    val totalLeftIndentDp = (paragraph.indentLevel * 18f) + paragraph.leftIndentDp + extraWrapLeftDp
     val firstLineDp = paragraph.firstLineIndentDp
     val rowStartDp = if (firstLineDp < 0f) {
         (totalLeftIndentDp + firstLineDp).coerceAtLeast(0f) * zoomScale
     } else {
         totalLeftIndentDp.coerceAtLeast(0f) * zoomScale
     }
-    val rowEndDp = paragraph.rightIndentDp.coerceAtLeast(0f) * zoomScale
+    val rowEndDp = (paragraph.rightIndentDp + extraWrapRightDp).coerceAtLeast(0f) * zoomScale
 
     val textIndent = with(density) {
         if (firstLineDp >= 0f) {
@@ -732,15 +1014,27 @@ private fun ParagraphBlockEditor(
             )
         }
 
+        val activeLineHighlightColor = palette.ribbonActiveBg.copy(
+            alpha = if (palette.isDark) 0.16f else 0.22f
+        )
+
         BasicTextField(
             value = textFieldValue,
             onValueChange = { incoming ->
                 // Intercept Enter key to split cleanly into a new domain ParagraphBlock
                 val newlineIdx = incoming.text.indexOf('\n')
                 if (newlineIdx >= 0 && !plainText.contains('\n')) {
+                    pendingScrollCause = CursorChangeCause.PARAGRAPH_SPLIT
                     onSplitAt(newlineIdx)
                 } else {
+                    val cause = CursorAutoScrollCalculator.classifyEditCause(
+                        previousText = textFieldValue.text,
+                        newText = incoming.text,
+                        previousSelection = textFieldValue.selection,
+                        newSelection = incoming.selection
+                    )
                     val textChanged = incoming.text != textFieldValue.text
+                    pendingScrollCause = cause
                     textFieldValue = incoming
                     if (textChanged) {
                         onTextChange(incoming.text, incoming.selection)
@@ -761,10 +1055,33 @@ private fun ParagraphBlockEditor(
                 textAlign = paragraph.alignment.toComposeTextAlign(),
                 textIndent = textIndent
             ),
-            onTextLayout = { textLayoutResult = it },
+            onTextLayout = { layout ->
+                textLayoutResult = layout
+                cursorController.registerParagraphLineCount(paragraph.id, layout.lineCount)
+            },
             cursorBrush = SolidColor(palette.cursorColor),
             decorationBox = { innerTextField ->
-                Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            // Subtle active editing line band aligned to exact tracked caret line
+                            val layout = textLayoutResult
+                            if ((isFocused || isSelectedBlock) && layout != null && layout.lineCount > 0) {
+                                val safeOffset = textFieldValue.selection.end
+                                    .coerceIn(0, layout.layoutInput.text.length)
+                                val lineIdx = layout.getLineForOffset(safeOffset)
+                                    .coerceIn(0, layout.lineCount - 1)
+                                val topY = layout.getLineTop(lineIdx)
+                                val bottomY = layout.getLineBottom(lineIdx)
+                                drawRect(
+                                    color = activeLineHighlightColor,
+                                    topLeft = Offset(0f, topY),
+                                    size = Size(size.width, (bottomY - topY).coerceAtLeast(1f))
+                                )
+                            }
+                        }
+                ) {
                     if (plainText.isEmpty()) {
                         Text(
                             text = if (paragraph.styleType == ParagraphStyleType.HEADING_1) {
@@ -783,6 +1100,21 @@ private fun ParagraphBlockEditor(
             modifier = Modifier
                 .weight(1f)
                 .focusRequester(focusRequester)
+                .onGloballyPositioned { coords -> textFieldCoords = coords }
+                .onPreviewKeyEvent { keyEvent ->
+                    // Intercept Backspace at offset 0 to merge cleanly with previous paragraph & auto-scroll up
+                    if (
+                        keyEvent.type == KeyEventType.KeyDown &&
+                        keyEvent.key == Key.Backspace &&
+                        textFieldValue.selection.collapsed &&
+                        textFieldValue.selection.start == 0
+                    ) {
+                        onMergeWithPrevious()
+                        true
+                    } else {
+                        false
+                    }
+                }
                 .paragraphQuickGestures(
                     blockId = paragraph.id,
                     onDoubleTap = { tapPos ->
@@ -798,7 +1130,9 @@ private fun ParagraphBlockEditor(
                     }
                 )
                 .onFocusChanged { focusState ->
+                    isFocused = focusState.isFocused
                     if (focusState.isFocused) {
+                        pendingScrollCause = CursorChangeCause.NAVIGATION
                         onSelectionChange(textFieldValue.selection)
                     }
                 }

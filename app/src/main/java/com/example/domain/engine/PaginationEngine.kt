@@ -4,6 +4,7 @@ import com.example.domain.model.DividerBlock
 import com.example.domain.model.DocumentBlock
 import com.example.domain.model.DocumentModel
 import com.example.domain.model.DocumentPage
+import com.example.domain.model.ImageBlock
 import com.example.domain.model.ListStyleType
 import com.example.domain.model.PageBreakBlock
 import com.example.domain.model.PageOrientation
@@ -36,17 +37,9 @@ object PaginationEngine {
         }
 
         val setup = document.pageSetup
-        val totalVerticalMargins = setup.resolvedTopMarginDp + setup.resolvedBottomMarginDp
-        val verticalBudget = when (setup.orientation) {
-            PageOrientation.PORTRAIT -> setup.pageSize.contentHeightBudgetDp - (totalVerticalMargins * 0.8f)
-            PageOrientation.LANDSCAPE -> (setup.pageSize.contentHeightBudgetDp * 0.72f) - (totalVerticalMargins * 0.65f)
-        }.coerceAtLeast(220f)
-
-        val avgHorizontalMargin = (setup.resolvedLeftMarginDp + setup.resolvedRightMarginDp) / 2f
-        val charsPerLine = computeCharsPerLine(
-            horizontalMarginDp = avgHorizontalMargin,
-            orientation = setup.orientation
-        )
+        // Compute vertical budget and line width directly from exact physical paper size (pt) and margins
+        val verticalBudget = setup.usableHeightPt.coerceAtLeast(180f)
+        val charsPerLine = computeCharsPerLine(usableWidthPt = setup.usableWidthPt)
 
         val pages = mutableListOf<MutableList<DocumentBlock>>()
         var currentPage = mutableListOf<DocumentBlock>()
@@ -85,13 +78,9 @@ object PaginationEngine {
         }
     }
 
-    private fun computeCharsPerLine(
-        horizontalMarginDp: Float,
-        orientation: PageOrientation
-    ): Float {
-        val baseWidthChars = if (orientation == PageOrientation.LANDSCAPE) 66f else 48f
-        val marginPenalty = (horizontalMarginDp - 14f) * 0.35f
-        return (baseWidthChars - marginPenalty).coerceAtLeast(28f)
+    private fun computeCharsPerLine(usableWidthPt: Float): Float {
+        // Average 12pt proportional glyph advance ≈ 6.1pt
+        return (usableWidthPt / 6.1f).coerceIn(22f, 120f)
     }
 
     private fun estimateBlockHeightDp(block: DocumentBlock, baseCharsPerLine: Float): Float {
@@ -118,6 +107,7 @@ object PaginationEngine {
                 captionHeight + rowsHeight + 18f
             }
             is DividerBlock -> 20f
+            is ImageBlock -> if (block.wrapMode.isFloating) 0f else (block.heightDp + 22f)
             is PageBreakBlock -> 0f
         }
     }

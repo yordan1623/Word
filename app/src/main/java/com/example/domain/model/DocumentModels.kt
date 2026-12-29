@@ -32,15 +32,18 @@ enum class ListStyleType {
 
 enum class MarginPreset(
     val labelEs: String,
+    val horizontalCm: Float,
+    val verticalCm: Float,
     val horizontalDp: Float,
     val verticalDp: Float,
     val rulerStartInch: Float,
     val rulerEndInch: Float
 ) {
-    NORMAL("Normal", 28f, 30f, 0.5f, 5.5f),
-    NARROW("Estrecho", 14f, 16f, 0.25f, 5.75f),
-    MODERATE("Moderado", 20f, 26f, 0.4f, 5.6f),
-    WIDE("Ancho", 40f, 34f, 0.85f, 5.15f)
+    // Classic Microsoft Word standard margins (2.5 cm top/bottom, 3.0 cm left/right)
+    NORMAL("Normal", 3.0f, 2.5f, 42f, 35f, 0.5f, 5.5f),
+    NARROW("Estrecho", 1.27f, 1.27f, 18f, 18f, 0.25f, 5.75f),
+    MODERATE("Moderado", 1.91f, 2.54f, 27f, 36f, 0.4f, 5.6f),
+    WIDE("Ancho", 5.08f, 2.54f, 64f, 36f, 0.85f, 5.15f)
 }
 
 enum class PageOrientation(val labelEs: String) {
@@ -48,10 +51,106 @@ enum class PageOrientation(val labelEs: String) {
     LANDSCAPE("Horizontal")
 }
 
-enum class PageSizePreset(val labelEs: String, val contentHeightBudgetDp: Float, val aspectRatio: Float) {
-    LETTER("Carta (8.5\" × 11\")", 470f, 0.772f),
-    A4("A4 (210 × 297 mm)", 500f, 0.707f),
-    LEGAL("Oficio (8.5\" × 14\")", 580f, 0.607f)
+/**
+ * Standard print & word-processing paper formats with exact physical dimensions (mm & pt)
+ * and portrait height-to-width aspect ratios. Default document format is ISO A4 (1:1.414).
+ */
+enum class PageSizePreset(
+    val shortLabelEs: String,
+    val labelEs: String,
+    val dimensionsSubtitleEs: String,
+    val widthMm: Float,
+    val heightMm: Float,
+    val widthPt: Float,
+    val heightPt: Float,
+    val contentHeightBudgetDp: Float
+) {
+    A4(
+        shortLabelEs = "A4",
+        labelEs = "A4 (210 × 297 mm)",
+        dimensionsSubtitleEs = "210 × 297 mm · 595.3 × 841.9 pt · 1:1.414",
+        widthMm = 210.0f,
+        heightMm = 297.0f,
+        widthPt = 595.28f,
+        heightPt = 841.89f,
+        contentHeightBudgetDp = 505f
+    ),
+    LETTER(
+        shortLabelEs = "Carta",
+        labelEs = "Carta (215.9 × 279.4 mm)",
+        dimensionsSubtitleEs = "8.5 × 11 in · 612 × 792 pt · 1:1.294",
+        widthMm = 215.9f,
+        heightMm = 279.4f,
+        widthPt = 612.0f,
+        heightPt = 792.0f,
+        contentHeightBudgetDp = 475f
+    ),
+    LEGAL(
+        shortLabelEs = "Legal",
+        labelEs = "Legal (215.9 × 355.6 mm)",
+        dimensionsSubtitleEs = "8.5 × 14 in · 612 × 1008 pt · 1:1.647",
+        widthMm = 215.9f,
+        heightMm = 355.6f,
+        widthPt = 612.0f,
+        heightPt = 1008.0f,
+        contentHeightBudgetDp = 605f
+    ),
+    EXECUTIVE(
+        shortLabelEs = "Ejecutivo",
+        labelEs = "Ejecutivo (184.15 × 266.7 mm)",
+        dimensionsSubtitleEs = "7.25 × 10.5 in · 522 × 756 pt · 1:1.448",
+        widthMm = 184.15f,
+        heightMm = 266.7f,
+        widthPt = 522.0f,
+        heightPt = 756.0f,
+        contentHeightBudgetDp = 454f
+    ),
+    A5(
+        shortLabelEs = "A5",
+        labelEs = "A5 (148 × 210 mm)",
+        dimensionsSubtitleEs = "148 × 210 mm · 419.5 × 595.3 pt · 1:1.419",
+        widthMm = 148.0f,
+        heightMm = 210.0f,
+        widthPt = 419.53f,
+        heightPt = 595.28f,
+        contentHeightBudgetDp = 357f
+    );
+
+    /** Portrait width / height ratio (e.g., A4 = 0.7071 -> 1:1.414). */
+    val aspectRatio: Float
+        get() = widthMm / heightMm
+
+    /** Portrait height / width ratio (e.g., A4 = 1.414, Letter = 1.294, Legal = 1.647, Executive = 1.448, A5 = 1.419). */
+    val heightToWidthRatio: Float
+        get() = heightMm / widthMm
+
+    /**
+     * Proportional margin scaling factor relative to A4 width (210 mm) so compact
+     * formats like A5 and Executive preserve generous writable area.
+     */
+    val marginScaleFactor: Float
+        get() = (widthMm / 210.0f).coerceIn(0.68f, 1.0f)
+
+    fun effectiveWidthMm(orientation: PageOrientation): Float =
+        if (orientation == PageOrientation.LANDSCAPE) heightMm else widthMm
+
+    fun effectiveHeightMm(orientation: PageOrientation): Float =
+        if (orientation == PageOrientation.LANDSCAPE) widthMm else heightMm
+
+    fun effectiveWidthCm(orientation: PageOrientation): Float =
+        effectiveWidthMm(orientation) / 10f
+
+    fun effectiveHeightCm(orientation: PageOrientation): Float =
+        effectiveHeightMm(orientation) / 10f
+
+    fun effectiveWidthPt(orientation: PageOrientation): Float =
+        if (orientation == PageOrientation.LANDSCAPE) heightPt else widthPt
+
+    fun effectiveHeightPt(orientation: PageOrientation): Float =
+        if (orientation == PageOrientation.LANDSCAPE) widthPt else heightPt
+
+    fun effectiveAspectRatio(orientation: PageOrientation): Float =
+        effectiveWidthPt(orientation) / effectiveHeightPt(orientation)
 }
 
 enum class ViewLayoutMode(val labelEs: String) {
@@ -187,6 +286,68 @@ data class TableBlock(
         }
 }
 
+enum class ImageWrapMode(
+    val labelEs: String,
+    val shortLabelEs: String,
+    val descriptionEs: String
+) {
+    IN_LINE(
+        labelEs = "En línea con el texto",
+        shortLabelEs = "En línea",
+        descriptionEs = "Fluye como un elemento dentro del párrafo"
+    ),
+    SQUARE(
+        labelEs = "Cuadrado",
+        shortLabelEs = "Cuadrado",
+        descriptionEs = "El texto rodea la imagen en un contorno rectangular"
+    ),
+    TIGHT(
+        labelEs = "Estrecho",
+        shortLabelEs = "Estrecho",
+        descriptionEs = "El texto se ajusta de cerca al contorno de la imagen"
+    ),
+    IN_FRONT(
+        labelEs = "Delante del texto",
+        shortLabelEs = "Delante",
+        descriptionEs = "Flota sobre el texto sin desplazar el contenido"
+    ),
+    BEHIND(
+        labelEs = "Detrás del texto",
+        shortLabelEs = "Detrás",
+        descriptionEs = "Se ubica detrás del texto como fondo o marca de agua"
+    );
+
+    val isFloating: Boolean
+        get() = this != IN_LINE
+
+    val wrapsAdjacentText: Boolean
+        get() = this == SQUARE || this == TIGHT
+}
+
+data class ImageBlock(
+    override val id: String = UUID.randomUUID().toString(),
+    val localFilePath: String,
+    val caption: String = "",
+    val naturalWidthPx: Int = 800,
+    val naturalHeightPx: Int = 600,
+    val widthDp: Float = 200f,
+    val heightDp: Float = 150f,
+    val lockAspectRatio: Boolean = true,
+    val wrapMode: ImageWrapMode = ImageWrapMode.IN_LINE,
+    val alignment: TextAlignment = TextAlignment.CENTER,
+    val offsetXFraction: Float = 0.08f,
+    val offsetYDp: Float = 24f,
+    val wrapMarginDp: Float = 12f,
+    val opacity: Float = 1.0f
+) : DocumentBlock {
+    val naturalAspectRatio: Float
+        get() = if (naturalHeightPx > 0) {
+            (naturalWidthPx.toFloat() / naturalHeightPx.toFloat()).coerceIn(0.2f, 5.0f)
+        } else {
+            1.333f
+        }
+}
+
 data class PageBreakBlock(
     override val id: String = UUID.randomUUID().toString()
 ) : DocumentBlock
@@ -198,7 +359,7 @@ data class DividerBlock(
 data class PageSetup(
     val marginPreset: MarginPreset = MarginPreset.NORMAL,
     val orientation: PageOrientation = PageOrientation.PORTRAIT,
-    val pageSize: PageSizePreset = PageSizePreset.LETTER,
+    val pageSize: PageSizePreset = PageSizePreset.A4,
     val showRulers: Boolean = true,
     val themePreset: DocumentThemePreset = DocumentThemePreset.OFFICE_CLASSIC,
     val pageBackgroundArgb: Long = 0xFFFFFFFFL,
@@ -207,17 +368,74 @@ data class PageSetup(
     val topMarginDp: Float? = null,
     val bottomMarginDp: Float? = null
 ) {
+    companion object {
+        const val POINTS_PER_CM = 28.346457f
+        private const val REFERENCE_CANVAS_WIDTH_DP = 360f
+    }
+
+    val effectiveWidthPt: Float
+        get() = pageSize.effectiveWidthPt(orientation)
+
+    val effectiveHeightPt: Float
+        get() = pageSize.effectiveHeightPt(orientation)
+
     val resolvedLeftMarginDp: Float
-        get() = (leftMarginDp ?: marginPreset.horizontalDp).coerceIn(8f, 110f)
+        get() = (leftMarginDp ?: (marginPreset.horizontalDp * pageSize.marginScaleFactor)).coerceIn(8f, 110f)
 
     val resolvedRightMarginDp: Float
-        get() = (rightMarginDp ?: marginPreset.horizontalDp).coerceIn(8f, 110f)
+        get() = (rightMarginDp ?: (marginPreset.horizontalDp * pageSize.marginScaleFactor)).coerceIn(8f, 110f)
 
     val resolvedTopMarginDp: Float
-        get() = (topMarginDp ?: marginPreset.verticalDp).coerceIn(8f, 110f)
+        get() = (topMarginDp ?: (marginPreset.verticalDp * pageSize.marginScaleFactor)).coerceIn(8f, 110f)
 
     val resolvedBottomMarginDp: Float
-        get() = (bottomMarginDp ?: marginPreset.verticalDp).coerceIn(8f, 110f)
+        get() = (bottomMarginDp ?: (marginPreset.verticalDp * pageSize.marginScaleFactor)).coerceIn(8f, 110f)
+
+    val resolvedLeftMarginCm: Float
+        get() = if (leftMarginDp != null) {
+            (leftMarginDp / REFERENCE_CANVAS_WIDTH_DP) * pageSize.effectiveWidthCm(orientation)
+        } else {
+            marginPreset.horizontalCm * pageSize.marginScaleFactor
+        }
+
+    val resolvedRightMarginCm: Float
+        get() = if (rightMarginDp != null) {
+            (rightMarginDp / REFERENCE_CANVAS_WIDTH_DP) * pageSize.effectiveWidthCm(orientation)
+        } else {
+            marginPreset.horizontalCm * pageSize.marginScaleFactor
+        }
+
+    val resolvedTopMarginCm: Float
+        get() = if (topMarginDp != null) {
+            (topMarginDp / REFERENCE_CANVAS_WIDTH_DP) * pageSize.effectiveWidthCm(orientation)
+        } else {
+            marginPreset.verticalCm * pageSize.marginScaleFactor
+        }
+
+    val resolvedBottomMarginCm: Float
+        get() = if (bottomMarginDp != null) {
+            (bottomMarginDp / REFERENCE_CANVAS_WIDTH_DP) * pageSize.effectiveWidthCm(orientation)
+        } else {
+            marginPreset.verticalCm * pageSize.marginScaleFactor
+        }
+
+    val resolvedLeftMarginPt: Float
+        get() = (resolvedLeftMarginCm * POINTS_PER_CM).coerceIn(22f, effectiveWidthPt * 0.34f)
+
+    val resolvedRightMarginPt: Float
+        get() = (resolvedRightMarginCm * POINTS_PER_CM).coerceIn(22f, effectiveWidthPt * 0.34f)
+
+    val resolvedTopMarginPt: Float
+        get() = (resolvedTopMarginCm * POINTS_PER_CM).coerceIn(22f, effectiveHeightPt * 0.32f)
+
+    val resolvedBottomMarginPt: Float
+        get() = (resolvedBottomMarginCm * POINTS_PER_CM).coerceIn(22f, effectiveHeightPt * 0.32f)
+
+    val usableWidthPt: Float
+        get() = (effectiveWidthPt - resolvedLeftMarginPt - resolvedRightMarginPt).coerceAtLeast(160f)
+
+    val usableHeightPt: Float
+        get() = (effectiveHeightPt - resolvedTopMarginPt - resolvedBottomMarginPt).coerceAtLeast(180f)
 
     val hasCustomMargins: Boolean
         get() = leftMarginDp != null || rightMarginDp != null || topMarginDp != null || bottomMarginDp != null

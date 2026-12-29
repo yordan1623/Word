@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InsertPageBreak
 import androidx.compose.material.icons.filled.TableChart
@@ -48,6 +49,18 @@ fun InsertRibbonTab(actions: RibbonActions) {
                     active = false,
                     testTag = "insert_page_break",
                     onClick = actions.onInsertPageBreak
+                )
+            }
+        }
+
+        RibbonGroupSection(title = "Ilustraciones") {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                RibbonLargeAction(
+                    icon = Icons.Filled.Image,
+                    label = "Imagen",
+                    active = false,
+                    testTag = "insert_image",
+                    onClick = actions.onInsertImage
                 )
             }
         }

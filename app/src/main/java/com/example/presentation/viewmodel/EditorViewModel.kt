@@ -4,6 +4,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.media.ImportedImageAsset
 import com.example.domain.command.CommandSource
 import com.example.domain.command.EditorCommand
 import com.example.domain.command.EditorCommandDispatcher
@@ -11,6 +12,7 @@ import com.example.domain.command.TextNavigationEngine
 import com.example.domain.engine.DictationTextProcessor
 import com.example.domain.engine.DocumentAnalysisEngine
 import com.example.domain.engine.FormattingEngine
+import com.example.domain.engine.ImageLayoutEngine
 import com.example.domain.engine.PaginationEngine
 import com.example.domain.engine.TableEngine
 import com.example.domain.engine.UndoRedoManager
@@ -20,6 +22,8 @@ import com.example.domain.model.DocumentModel
 import com.example.domain.model.DocumentTemplateCatalog
 import com.example.domain.model.DocumentTemplateSpec
 import com.example.domain.model.DocumentThemePreset
+import com.example.domain.model.ImageBlock
+import com.example.domain.model.ImageWrapMode
 import com.example.domain.model.ListStyleType
 import com.example.domain.model.MarginPreset
 import com.example.domain.model.PageBreakBlock
@@ -772,7 +776,8 @@ class EditorViewModel(
                 selection = ActiveSelection(blockId = second.id, startOffset = 0, endOffset = 0),
                 activeFormat = second.runs.firstOrNull()?.format ?: TextStyleFormat(),
                 activeParagraphStyle = second.styleType,
-                activeListType = second.listType
+                activeListType = second.listType,
+                selectionCommandEpoch = it.selectionCommandEpoch + 1
             )
         }
     }
@@ -784,6 +789,7 @@ class EditorViewModel(
         val current = blocks[idx] as? ParagraphBlock ?: return
         val previous = blocks[idx - 1] as? ParagraphBlock ?: return
         val (merged, joinOffset) = FormattingEngine.mergeParagraphs(previous, current)
+        val formatAtJoin = FormattingEngine.extractFormatAt(merged, joinOffset)
         mutateDocument { doc ->
             val mutable = doc.blocks.toMutableList()
             mutable[idx - 1] = merged
@@ -791,7 +797,15 @@ class EditorViewModel(
             doc.copy(blocks = mutable)
         }
         _uiState.update {
-            it.copy(selection = ActiveSelection(blockId = merged.id, startOffset = joinOffset, endOffset = joinOffset))
+            it.copy(
+                selection = ActiveSelection(blockId = merged.id, startOffset = joinOffset, endOffset = joinOffset),
+                activeFormat = formatAtJoin,
+                activeParagraphStyle = merged.styleType,
+                activeAlignment = merged.alignment,
+                activeLineSpacing = merged.lineSpacing,
+                activeListType = merged.listType,
+                selectionCommandEpoch = it.selectionCommandEpoch + 1
+            )
         }
     }
 
@@ -800,7 +814,10 @@ class EditorViewModel(
         val last = blocks.lastOrNull()
         if (last is ParagraphBlock && last.plainText.isEmpty()) {
             _uiState.update {
-                it.copy(selection = ActiveSelection(blockId = last.id, startOffset = 0, endOffset = 0))
+                it.copy(
+                    selection = ActiveSelection(blockId = last.id, startOffset = 0, endOffset = 0),
+                    selectionCommandEpoch = it.selectionCommandEpoch + 1
+                )
             }
             return
         }
@@ -812,7 +829,8 @@ class EditorViewModel(
             it.copy(
                 selection = ActiveSelection(blockId = newParagraph.id, startOffset = 0, endOffset = 0),
                 activeParagraphStyle = ParagraphStyleType.NORMAL,
-                activeListType = ListStyleType.NONE
+                activeListType = ListStyleType.NONE,
+                selectionCommandEpoch = it.selectionCommandEpoch + 1
             )
         }
     }
@@ -928,6 +946,11 @@ class EditorViewModel(
             _uiState.update { it.copy(activeAlignment = alignment) }
             return
         }
+        if (sel.blockId != null && _uiState.value.document.blocks.any { it is ImageBlock && it.id == sel.blockId }) {
+            updateImageAlignment(sel.blockId, alignment)
+            _uiState.update { it.copy(activeAlignment = alignment) }
+            return
+        }
         val targetId = resolveActiveParagraphId() ?: return
         mutateDocument { doc ->
             doc.copy(blocks = doc.blocks.map { blk ->
@@ -994,6 +1017,141 @@ class EditorViewModel(
     }
 
     // --- Insert Ribbon Actions ---
+
+    fun insertImage(asset: ImportedImageAsset) {
+        val imageBlock = ImageBlock(
+            localFilePath = asset.localFilePath,
+            naturalWidthPx = asset.naturalWidthPx,
+            naturalHeightPx = asset.naturalHeightPx,
+            widthDp = asset.initialWidthDp,
+            heightDp = asset.initialHeightDp,
+            lockAspectRatio = true,
+            wrapMode = ImageWrapMode.IN_LINE,
+            alignment = TextAlignment.CENTER,
+            offsetXFraction = 0.5f,
+            offsetYDp = 64f,
+            wrapMarginDp = 12f,
+            opacity = 1.0f
+        )
+        insertBlockAfterSelection(imageBlock)
+        _uiState.update {
+            it.copy(
+                selection = ActiveSelection(blockId = imageBlock.id),
+                activeDialog = EditorDialog.None,
+                isContextMenuVisible = false
+            )
+        }
+        postToast("Imagen insertada")
+    }
+
+    fun selectImageBlock(blockId: String) {
+        val image = _uiState.value.document.blocks
+            .filterIsInstance<ImageBlock>()
+            .firstOrNull { it.id == blockId } ?: return
+        _uiState.update {
+            it.copy(
+                selection = ActiveSelection(blockId = blockId),
+                activeAlignment = image.alignment,
+                isContextMenuVisible = false
+            )
+        }
+    }
+
+    fun updateImageGeometry(
+        blockId: String,
+        widthDp: Float,
+        heightDp: Float,
+        offsetXFraction: Float,
+        offsetYDp: Float
+    ) {
+        mutateImageBlock(blockId) { img ->
+            img.copy(
+                widthDp = widthDp.coerceIn(ImageLayoutEngine.MIN_WIDTH_DP, 480f),
+                heightDp = heightDp.coerceIn(ImageLayoutEngine.MIN_HEIGHT_DP, ImageLayoutEngine.MAX_HEIGHT_DP),
+                offsetXFraction = offsetXFraction.coerceIn(0f, 1f),
+                offsetYDp = offsetYDp.coerceAtLeast(0f)
+            )
+        }
+    }
+
+    fun updateImageWrapMode(blockId: String, wrapMode: ImageWrapMode) {
+        mutateImageBlock(blockId) { img ->
+            val adjustedOpacity = when {
+                wrapMode == ImageWrapMode.BEHIND && img.opacity > 0.95f -> 0.45f
+                wrapMode != ImageWrapMode.BEHIND && img.opacity < 0.6f -> 1.0f
+                else -> img.opacity
+            }
+            val initialX = if (!img.wrapMode.isFloating && wrapMode.isFloating) {
+                when (img.alignment) {
+                    TextAlignment.LEFT -> 0.0f
+                    TextAlignment.RIGHT -> 1.0f
+                    else -> 0.5f
+                }
+            } else {
+                img.offsetXFraction
+            }
+            img.copy(
+                wrapMode = wrapMode,
+                offsetXFraction = initialX,
+                opacity = adjustedOpacity
+            )
+        }
+        postToast("Ajuste: ${wrapMode.labelEs}")
+    }
+
+    fun toggleImageAspectLock(blockId: String) {
+        var lockedAfter = true
+        mutateImageBlock(blockId) { img ->
+            lockedAfter = !img.lockAspectRatio
+            img.copy(lockAspectRatio = lockedAfter)
+        }
+        postToast(if (lockedAfter) "Proporción bloqueada" else "Redimensionamiento libre")
+    }
+
+    fun updateImageWrapMargin(blockId: String, marginDp: Float) {
+        mutateImageBlock(blockId) { img ->
+            img.copy(wrapMarginDp = marginDp.coerceIn(4f, 32f))
+        }
+    }
+
+    fun updateImageAlignment(blockId: String, alignment: TextAlignment) {
+        mutateImageBlock(blockId) { img ->
+            val nextFraction = when (alignment) {
+                TextAlignment.LEFT -> 0.0f
+                TextAlignment.RIGHT -> 1.0f
+                else -> 0.5f
+            }
+            img.copy(alignment = alignment, offsetXFraction = nextFraction)
+        }
+    }
+
+    fun updateImageOpacity(blockId: String, opacity: Float) {
+        mutateImageBlock(blockId) { img ->
+            img.copy(opacity = opacity.coerceIn(0.15f, 1.0f))
+        }
+    }
+
+    fun deleteImageBlock(blockId: String) {
+        mutateDocument { doc ->
+            val filtered = doc.blocks.filterNot { it.id == blockId }
+            doc.copy(blocks = filtered.ifEmpty { listOf(ParagraphBlock()) })
+        }
+        val fallbackParagraph = _uiState.value.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .firstOrNull()
+        _uiState.update {
+            it.copy(selection = ActiveSelection(blockId = fallbackParagraph?.id))
+        }
+        postToast("Imagen eliminada")
+    }
+
+    private fun mutateImageBlock(blockId: String, transform: (ImageBlock) -> ImageBlock) {
+        mutateDocument { doc ->
+            doc.copy(blocks = doc.blocks.map { blk ->
+                if (blk is ImageBlock && blk.id == blockId) transform(blk) else blk
+            })
+        }
+    }
 
     fun insertTable(
         rowCount: Int,
@@ -1524,10 +1682,25 @@ class EditorViewModel(
 
     fun setOrientation(orientation: PageOrientation) {
         mutateDocument { doc -> doc.copy(pageSetup = doc.pageSetup.copy(orientation = orientation)) }
+        postToast("Orientación ${orientation.labelEs} aplicada")
     }
 
     fun setPageSize(pageSize: PageSizePreset) {
-        mutateDocument { doc -> doc.copy(pageSetup = doc.pageSetup.copy(pageSize = pageSize)) }
+        mutateDocument { doc ->
+            val currentSetup = doc.pageSetup
+            // Scale any custom ruler margins proportionally when switching paper sizes (e.g. A4 -> A5)
+            val ratio = (pageSize.widthMm / currentSetup.pageSize.widthMm).coerceIn(0.65f, 1.45f)
+            doc.copy(
+                pageSetup = currentSetup.copy(
+                    pageSize = pageSize,
+                    leftMarginDp = currentSetup.leftMarginDp?.let { (it * ratio).coerceIn(8f, 110f) },
+                    rightMarginDp = currentSetup.rightMarginDp?.let { (it * ratio).coerceIn(8f, 110f) },
+                    topMarginDp = currentSetup.topMarginDp?.let { (it * ratio).coerceIn(8f, 110f) },
+                    bottomMarginDp = currentSetup.bottomMarginDp?.let { (it * ratio).coerceIn(8f, 110f) }
+                )
+            )
+        }
+        postToast("Formato ${pageSize.labelEs} aplicado")
     }
 
     fun toggleRulers() {

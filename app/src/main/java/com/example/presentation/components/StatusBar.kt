@@ -41,9 +41,12 @@ import com.example.ui.theme.WorkspaceStatusText
 fun WordStatusBar(
     currentPage: Int,
     totalPages: Int,
+    cursorLine: Int,
+    cursorColumn: Int,
     wordCount: Int,
     language: String,
     zoomPercent: Int,
+    onCursorPositionClick: () -> Unit,
     onWordCountClick: () -> Unit,
     onLanguageClick: () -> Unit,
     onToggleReadingMode: () -> Unit,
@@ -55,6 +58,7 @@ fun WordStatusBar(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalWordPalette.current
+    val cursorPosCd = stringResource(R.string.cd_cursor_position)
     androidx.compose.foundation.layout.Column(
         modifier = modifier
             .fillMaxWidth()
@@ -69,18 +73,39 @@ fun WordStatusBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left metadata: Página 1 de 2 | 245 palabras | Español (España)
+            // Left metadata: Pág. 1/2 | Lín 3, Col 14 | 245 pal. | Español
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = "Pág. $currentPage de $totalPages",
+                    text = "Pág. $currentPage/$totalPages",
                     color = WorkspaceStatusText,
                     fontSize = 11.sp,
                     maxLines = 1
                 )
+                Text(text = "|", color = Color(0xFF5A5E68), fontSize = 11.sp)
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(
+                            onClickLabel = cursorPosCd,
+                            onClick = onCursorPositionClick
+                        )
+                        .padding(horizontal = 3.dp, vertical = 4.dp)
+                        .testTag("status_cursor_position"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Lín $cursorLine, Col $cursorColumn",
+                        color = WorkspaceStatusText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
                 Text(text = "|", color = Color(0xFF5A5E68), fontSize = 11.sp)
                 Box(
                     modifier = Modifier
@@ -92,7 +117,7 @@ fun WordStatusBar(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "$wordCount palabras",
+                        text = "$wordCount pal.",
                         color = WorkspaceStatusText,
                         fontSize = 11.sp,
                         maxLines = 1

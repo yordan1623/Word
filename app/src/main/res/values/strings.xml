@@ -54,4 +54,13 @@
     <string name="cd_stop_dictation">Detener dictado por voz</string>
     <string name="cd_font_family_picker">Selector de familia tipográfica</string>
     <string name="cd_font_selected">Fuente seleccionada</string>
+    <string name="cd_cursor_position">Ir a la posición actual del cursor</string>
+    <string name="cd_insert_image">Insertar imagen desde el dispositivo</string>
+    <string name="cd_image_preview">Imagen insertada en el documento</string>
+    <string name="cd_image_delete">Eliminar imagen seleccionada</string>
+    <string name="cd_image_lock_aspect">Bloquear o liberar relación de aspecto</string>
+    <string name="cd_image_wrap_mode">Modo de ajuste de texto</string>
+    <string name="cd_image_watermark">Alternar opacidad de marca de agua</string>
+    <string name="cd_image_margin_decrease">Reducir margen alrededor de la imagen</string>
+    <string name="cd_image_margin_increase">Aumentar margen alrededor de la imagen</string>
 </resources>
