@@ -16,6 +16,29 @@ data class TableCellPosition(
 )
 
 /**
+ * Contiguous, span-normalized rectangular selection of cells inside a [TableBlock].
+ */
+data class TableCellRange(
+    val startRow: Int,
+    val endRow: Int,
+    val startCol: Int,
+    val endCol: Int
+) {
+    val rowCount: Int get() = (endRow - startRow + 1).coerceAtLeast(0)
+    val colCount: Int get() = (endCol - startCol + 1).coerceAtLeast(0)
+    val isMultiCell: Boolean get() = rowCount > 1 || colCount > 1
+
+    fun contains(row: Int, col: Int): Boolean =
+        row in startRow..endRow && col in startCol..endCol
+
+    fun intersectsSpan(row: Int, col: Int, rowSpan: Int, colSpan: Int): Boolean {
+        val spanEndRow = row + rowSpan.coerceAtLeast(1) - 1
+        val spanEndCol = col + colSpan.coerceAtLeast(1) - 1
+        return row <= endRow && spanEndRow >= startRow && col <= endCol && spanEndCol >= startCol
+    }
+}
+
+/**
  * Pure domain engine for complex 2D table manipulation:
  * - Insert/delete rows and columns at arbitrary indices while preserving spans
  * - Merge rectangular regions (merge right, merge down, or arbitrary 2D cell range)
@@ -93,6 +116,205 @@ object TableEngine {
     fun canSplitCell(table: TableBlock, cellId: String): Boolean {
         val pos = locateCell(table, cellId) ?: return false
         return pos.cell.isMergedAnchor
+    }
+
+    /**
+     * Resolves a strictly rectangular, span-expanded [TableCellRange] spanning from [anchorCellId]
+     * to [endCellId] (or just [anchorCellId] if [endCellId] is null).
+     */
+    fun resolveRange(
+        table: TableBlock,
+        anchorCellId: String,
+        endCellId: String? = null
+    ): TableCellRange? {
+        val p1 = locateCell(table, anchorCellId) ?: return null
+        val p2 = endCellId?.let { locateCell(table, it) } ?: p1
+
+        var top = min(p1.rowIndex, p2.rowIndex)
+        var bottom = max(p1.rowIndex + p1.cell.rowSpan - 1, p2.rowIndex + p2.cell.rowSpan - 1)
+        var left = min(p1.colIndex, p2.colIndex)
+        var right = max(p1.colIndex + p1.cell.colSpan - 1, p2.colIndex + p2.cell.colSpan - 1)
+
+        var changed = true
+        while (changed) {
+            changed = false
+            for (r in top..bottom) {
+                for (c in left..right) {
+                    val slot = table.rows.getOrNull(r)?.cells?.getOrNull(c) ?: continue
+                    val anchorPos = if (slot.mergedIntoCellId != null) {
+                        locateCell(table, slot.mergedIntoCellId)
+                    } else {
+                        TableCellPosition(r, c, slot)
+                    } ?: continue
+
+                    val aTop = anchorPos.rowIndex
+                    val aBottom = anchorPos.rowIndex + anchorPos.cell.rowSpan - 1
+                    val aLeft = anchorPos.colIndex
+                    val aRight = anchorPos.colIndex + anchorPos.cell.colSpan - 1
+
+                    if (aTop < top) { top = aTop; changed = true }
+                    if (aBottom > bottom) { bottom = aBottom; changed = true }
+                    if (aLeft < left) { left = aLeft; changed = true }
+                    if (aRight > right) { right = aRight; changed = true }
+                }
+            }
+        }
+
+        return TableCellRange(
+            startRow = top.coerceIn(0, (table.rows.size - 1).coerceAtLeast(0)),
+            endRow = bottom.coerceIn(0, (table.rows.size - 1).coerceAtLeast(0)),
+            startCol = left.coerceIn(0, (table.columnCount - 1).coerceAtLeast(0)),
+            endCol = right.coerceIn(0, (table.columnCount - 1).coerceAtLeast(0))
+        )
+    }
+
+    /**
+     * Collects all visible (non-continuation) anchor cell IDs contained within [range].
+     */
+    fun collectAnchorCellIdsInRange(table: TableBlock, range: TableCellRange): Set<String> {
+        val ids = linkedSetOf<String>()
+        for (r in range.startRow..range.endRow) {
+            val row = table.rows.getOrNull(r) ?: continue
+            for (c in range.startCol..range.endCol) {
+                val cell = row.cells.getOrNull(c) ?: continue
+                if (!cell.isMergedContinuation) {
+                    ids.add(cell.id)
+                } else if (cell.mergedIntoCellId != null) {
+                    ids.add(cell.mergedIntoCellId)
+                }
+            }
+        }
+        return ids
+    }
+
+    fun canMergeSelection(table: TableBlock, range: TableCellRange): Boolean =
+        collectAnchorCellIdsInRange(table, range).size >= 2
+
+    fun canSplitSelection(table: TableBlock, range: TableCellRange): Boolean {
+        val anchorIds = collectAnchorCellIdsInRange(table, range)
+        return table.rows.any { row ->
+            row.cells.any { cell -> cell.id in anchorIds && cell.isMergedAnchor }
+        }
+    }
+
+    /**
+     * Splits every merged cell contained in [range] back into individual 1x1 cells.
+     */
+    fun splitRange(table: TableBlock, range: TableCellRange): TableBlock {
+        val mergedAnchors = collectAnchorCellIdsInRange(table, range).filter { id ->
+            locateCell(table, id)?.cell?.isMergedAnchor == true
+        }
+        if (mergedAnchors.isEmpty()) return table
+        var working = table
+        for (anchorId in mergedAnchors) {
+            working = splitCell(working, anchorId)
+        }
+        return working
+    }
+
+    /**
+     * Clears only the text content of all cells within [range] while preserving table structure,
+     * spans, borders, alignment, and shading.
+     */
+    fun clearCellsContent(table: TableBlock, range: TableCellRange): TableBlock {
+        val targetIds = collectAnchorCellIdsInRange(table, range)
+        if (targetIds.isEmpty()) return table
+        return table.copy(
+            rows = table.rows.map { row ->
+                row.copy(
+                    cells = row.cells.map { cell ->
+                        if (cell.id in targetIds) cell.copy(text = "") else cell
+                    }
+                )
+            }
+        )
+    }
+
+    /**
+     * Deletes all rows spanned by [range] safely (preserving at least 1 row so the table is never destroyed).
+     */
+    fun deleteRowsInRange(table: TableBlock, range: TableCellRange): TableBlock {
+        if (table.rows.size <= 1) return table
+        val safeStart = range.startRow.coerceIn(0, table.rows.lastIndex)
+        val safeEnd = range.endRow.coerceIn(safeStart, table.rows.lastIndex)
+        var working = table
+        // Delete bottom-to-top so indices stay valid; stop if only 1 row remains
+        for (r in safeEnd downTo safeStart) {
+            if (working.rows.size <= 1) break
+            working = deleteRow(working, rowIndex = r)
+        }
+        return working
+    }
+
+    /**
+     * Deletes all columns spanned by [range] safely (preserving at least 1 column so the table is never destroyed).
+     */
+    fun deleteColumnsInRange(table: TableBlock, range: TableCellRange): TableBlock {
+        if (table.columnCount <= 1) return table
+        val safeStart = range.startCol.coerceIn(0, table.columnCount - 1)
+        val safeEnd = range.endCol.coerceIn(safeStart, table.columnCount - 1)
+        var working = table
+        // Delete right-to-left so indices stay valid; stop if only 1 column remains
+        for (c in safeEnd downTo safeStart) {
+            if (working.columnCount <= 1) break
+            working = deleteColumn(working, colIndex = c)
+        }
+        return working
+    }
+
+    /**
+     * Applies background shading to every cell within [range].
+     */
+    fun updateRangeShading(table: TableBlock, range: TableCellRange, colorArgb: Long?): TableBlock {
+        val targetIds = collectAnchorCellIdsInRange(table, range)
+        if (targetIds.isEmpty()) return table
+        return table.copy(
+            rows = table.rows.map { row ->
+                row.copy(
+                    cells = row.cells.map { cell ->
+                        if (cell.id in targetIds) cell.copy(backgroundColorArgb = colorArgb) else cell
+                    }
+                )
+            }
+        )
+    }
+
+    /**
+     * Applies text alignment to every cell within [range].
+     */
+    fun updateRangeAlignment(table: TableBlock, range: TableCellRange, alignment: TextAlignment): TableBlock {
+        val targetIds = collectAnchorCellIdsInRange(table, range)
+        if (targetIds.isEmpty()) return table
+        return table.copy(
+            rows = table.rows.map { row ->
+                row.copy(
+                    cells = row.cells.map { cell ->
+                        if (cell.id in targetIds) cell.copy(alignment = alignment) else cell
+                    }
+                )
+            }
+        )
+    }
+
+    /**
+     * Applies an arbitrary cell-level style mutation (bold, italic, color, size) to every cell within [range].
+     */
+    fun updateRangeCells(
+        table: TableBlock,
+        range: TableCellRange,
+        transform: (TableCellModel) -> TableCellModel
+    ): TableBlock {
+        val targetIds = collectAnchorCellIdsInRange(table, range)
+        if (targetIds.isEmpty()) return table
+        return table.copy(
+            rows = table.rows.map { row ->
+                row.copy(
+                    cells = row.cells.map { cell ->
+                        if (cell.id in targetIds) transform(cell) else cell
+                    }
+                )
+            }
+        )
     }
 
     /**

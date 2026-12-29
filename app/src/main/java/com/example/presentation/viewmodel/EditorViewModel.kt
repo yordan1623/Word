@@ -52,6 +52,7 @@ import com.example.presentation.state.ReadingNavigationMode
 import com.example.presentation.state.ReadingThemePreset
 import com.example.presentation.state.RibbonTab
 import com.example.presentation.state.SaveStatus
+import com.example.presentation.state.TabletSidePanelTab
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -168,6 +169,61 @@ class EditorViewModel(
 
     fun toggleRibbonExpanded() {
         _uiState.update { it.copy(isRibbonExpanded = !it.isRibbonExpanded) }
+    }
+
+    fun toggleTabletSidePanel() {
+        _uiState.update { it.copy(isTabletSidePanelVisible = !it.isTabletSidePanelVisible) }
+    }
+
+    fun selectTabletSidePanelTab(tab: TabletSidePanelTab) {
+        _uiState.update { it.copy(tabletSidePanelTab = tab, isTabletSidePanelVisible = true) }
+    }
+
+    fun jumpToBlock(blockId: String) {
+        val state = _uiState.value
+        val targetBlock = state.document.blocks.firstOrNull { it.id == blockId } ?: return
+        when (targetBlock) {
+            is ParagraphBlock -> {
+                val firstFmt = targetBlock.runs.firstOrNull()?.format ?: state.activeFormat
+                _uiState.update { current ->
+                    current.copy(
+                        selection = ActiveSelection(
+                            blockId = targetBlock.id,
+                            startOffset = 0,
+                            endOffset = 0
+                        ),
+                        activeFormat = firstFmt,
+                        activeParagraphStyle = targetBlock.styleType,
+                        activeAlignment = targetBlock.alignment,
+                        activeLineSpacing = targetBlock.lineSpacing,
+                        activeListType = targetBlock.listType,
+                        selectionCommandEpoch = current.selectionCommandEpoch + 1L
+                    )
+                }
+            }
+            is TableBlock -> {
+                val firstCellId = targetBlock.rows.firstOrNull()?.cells?.firstOrNull()?.id
+                _uiState.update { current ->
+                    current.copy(
+                        selection = ActiveSelection(
+                            blockId = targetBlock.id,
+                            cellId = firstCellId,
+                            rangeEndCellId = null
+                        ),
+                        selectionCommandEpoch = current.selectionCommandEpoch + 1L
+                    )
+                }
+            }
+            is ImageBlock -> {
+                _uiState.update { current ->
+                    current.copy(
+                        selection = ActiveSelection(blockId = targetBlock.id),
+                        selectionCommandEpoch = current.selectionCommandEpoch + 1L
+                    )
+                }
+            }
+            else -> Unit
+        }
     }
 
     fun dismissDialog() {
@@ -942,8 +998,7 @@ class EditorViewModel(
         val sel = _uiState.value.selection
         val cellId = sel.cellId
         if (sel.blockId != null && cellId != null && cellId != "caption") {
-            mutateTableCell(sel.blockId, cellId) { it.copy(alignment = alignment) }
-            _uiState.update { it.copy(activeAlignment = alignment) }
+            applyTableRangeAlignment(sel.blockId, alignment)
             return
         }
         if (sel.blockId != null && _uiState.value.document.blocks.any { it is ImageBlock && it.id == sel.blockId }) {
@@ -1371,13 +1426,47 @@ class EditorViewModel(
         val cell = table?.rows?.flatMap { it.cells }?.firstOrNull { it.id == cellId }
         _uiState.update { state ->
             state.copy(
-                selection = ActiveSelection(blockId = blockId, cellId = cellId),
+                selection = ActiveSelection(
+                    blockId = blockId,
+                    cellId = cellId,
+                    rangeEndCellId = null
+                ),
                 activeAlignment = cell?.alignment ?: state.activeAlignment,
                 activeFormat = state.activeFormat.copy(
                     isBold = cell?.isBold ?: state.activeFormat.isBold,
                     isItalic = cell?.isItalic ?: state.activeFormat.isItalic
                 )
             )
+        }
+    }
+
+    fun selectTableCellRange(blockId: String, anchorCellId: String, endCellId: String) {
+        val table = _uiState.value.document.blocks
+            .filterIsInstance<TableBlock>()
+            .firstOrNull { it.id == blockId }
+        val anchorCell = table?.rows?.flatMap { it.cells }?.firstOrNull { it.id == anchorCellId }
+        val effectiveEnd = if (endCellId == anchorCellId) null else endCellId
+        _uiState.update { state ->
+            state.copy(
+                selection = ActiveSelection(
+                    blockId = blockId,
+                    cellId = anchorCellId,
+                    rangeEndCellId = effectiveEnd
+                ),
+                activeAlignment = anchorCell?.alignment ?: state.activeAlignment,
+                activeFormat = state.activeFormat.copy(
+                    isBold = anchorCell?.isBold ?: state.activeFormat.isBold,
+                    isItalic = anchorCell?.isItalic ?: state.activeFormat.isItalic
+                )
+            )
+        }
+    }
+
+    fun clearTableRangeSelection(blockId: String) {
+        _uiState.update { state ->
+            if (state.selection.blockId == blockId) {
+                state.copy(selection = state.selection.copy(rangeEndCellId = null))
+            } else state
         }
     }
 
@@ -1405,47 +1494,164 @@ class EditorViewModel(
         }
     }
 
-    fun insertTableRow(blockId: String, insertBelow: Boolean) {
-        val selCellId = _uiState.value.selection.cellId
+    fun clearSelectedTableCells(blockId: String) {
+        val sel = _uiState.value.selection
+        val anchorId = sel.cellId?.takeIf { it != "caption" } ?: return
+        var clearedCount = 0
         mutateTableBlock(blockId) { table ->
-            val anchorRow = selCellId?.let { TableEngine.locateCell(table, it)?.rowIndex }
+            val range = TableEngine.resolveRange(table, anchorId, sel.rangeEndCellId) ?: return@mutateTableBlock table
+            clearedCount = TableEngine.collectAnchorCellIdsInRange(table, range).size
+            TableEngine.clearCellsContent(table, range)
+        }
+        if (clearedCount > 0) {
+            postToast(
+                if (clearedCount == 1) "Contenido de la celda borrado"
+                else "Contenido de $clearedCount celdas borrado"
+            )
+        }
+    }
+
+    fun applyTableRangeAlignment(blockId: String, alignment: TextAlignment) {
+        val sel = _uiState.value.selection
+        val anchorId = sel.cellId?.takeIf { it != "caption" } ?: return
+        mutateTableBlock(blockId) { table ->
+            val range = TableEngine.resolveRange(table, anchorId, sel.rangeEndCellId) ?: return@mutateTableBlock table
+            TableEngine.updateRangeAlignment(table, range, alignment)
+        }
+        _uiState.update { it.copy(activeAlignment = alignment) }
+    }
+
+    fun applyTableRangeShading(blockId: String, colorArgb: Long?) {
+        val sel = _uiState.value.selection
+        val anchorId = sel.cellId?.takeIf { it != "caption" } ?: return
+        mutateTableBlock(blockId) { table ->
+            val range = TableEngine.resolveRange(table, anchorId, sel.rangeEndCellId) ?: return@mutateTableBlock table
+            TableEngine.updateRangeShading(table, range, colorArgb)
+        }
+        postToast(if (colorArgb == null) "Sombreado quitado" else "Sombreado aplicado a la selección")
+    }
+
+    fun insertTableRow(blockId: String, insertBelow: Boolean) {
+        val sel = _uiState.value.selection
+        val anchorId = sel.cellId?.takeIf { it != "caption" }
+        mutateTableBlock(blockId) { table ->
+            val range = anchorId?.let { TableEngine.resolveRange(table, it, sel.rangeEndCellId) }
+            val anchorRow = if (insertBelow) range?.endRow else range?.startRow
             TableEngine.insertRow(table, anchorRowIndex = anchorRow, insertBelow = insertBelow)
         }
     }
 
     fun deleteTableRow(blockId: String) {
-        val selCellId = _uiState.value.selection.cellId
+        val sel = _uiState.value.selection
+        val anchorId = sel.cellId?.takeIf { it != "caption" }
+        var removedCount = 0
+        var survivingCellId: String? = null
+        var blockedBySingleRow = false
+
         mutateTableBlock(blockId) { table ->
-            val targetRow = selCellId?.let { TableEngine.locateCell(table, it)?.rowIndex }
-            TableEngine.deleteRow(table, rowIndex = targetRow)
+            if (table.rows.size <= 1) {
+                blockedBySingleRow = true
+                return@mutateTableBlock table
+            }
+            val range = anchorId?.let { TableEngine.resolveRange(table, it, sel.rangeEndCellId) }
+            val updated = if (range != null) {
+                TableEngine.deleteRowsInRange(table, range)
+            } else {
+                TableEngine.deleteRow(table, rowIndex = null)
+            }
+            removedCount = (table.rows.size - updated.rows.size).coerceAtLeast(0)
+            val nextRowIdx = (range?.startRow ?: 0).coerceIn(0, updated.rows.lastIndex)
+            val nextColIdx = (range?.startCol ?: 0).coerceIn(0, (updated.columnCount - 1).coerceAtLeast(0))
+            survivingCellId = updated.rows.getOrNull(nextRowIdx)?.cells?.getOrNull(nextColIdx)?.let { c ->
+                c.mergedIntoCellId ?: c.id
+            }
+            updated
+        }
+
+        if (blockedBySingleRow) {
+            postToast("La tabla debe tener al menos una fila. Usa «Eliminar tabla» para quitarla.")
+            return
+        }
+        if (removedCount > 0) {
+            _uiState.update {
+                it.copy(
+                    selection = ActiveSelection(
+                        blockId = blockId,
+                        cellId = survivingCellId,
+                        rangeEndCellId = null
+                    )
+                )
+            }
+            postToast(if (removedCount == 1) "Fila eliminada" else "$removedCount filas eliminadas")
         }
     }
 
     fun insertTableColumn(blockId: String, insertAfter: Boolean) {
-        val selCellId = _uiState.value.selection.cellId
+        val sel = _uiState.value.selection
+        val anchorId = sel.cellId?.takeIf { it != "caption" }
         mutateTableBlock(blockId) { table ->
-            val anchorCol = selCellId?.let { TableEngine.locateCell(table, it)?.colIndex }
+            val range = anchorId?.let { TableEngine.resolveRange(table, it, sel.rangeEndCellId) }
+            val anchorCol = if (insertAfter) range?.endCol else range?.startCol
             TableEngine.insertColumn(table, anchorColIndex = anchorCol, insertAfter = insertAfter)
         }
     }
 
     fun deleteTableColumn(blockId: String) {
-        val selCellId = _uiState.value.selection.cellId
+        val sel = _uiState.value.selection
+        val anchorId = sel.cellId?.takeIf { it != "caption" }
+        var removedCount = 0
+        var survivingCellId: String? = null
+        var blockedBySingleCol = false
+
         mutateTableBlock(blockId) { table ->
-            val targetCol = selCellId?.let { TableEngine.locateCell(table, it)?.colIndex }
-            TableEngine.deleteColumn(table, colIndex = targetCol)
+            if (table.columnCount <= 1) {
+                blockedBySingleCol = true
+                return@mutateTableBlock table
+            }
+            val range = anchorId?.let { TableEngine.resolveRange(table, it, sel.rangeEndCellId) }
+            val updated = if (range != null) {
+                TableEngine.deleteColumnsInRange(table, range)
+            } else {
+                TableEngine.deleteColumn(table, colIndex = null)
+            }
+            removedCount = (table.columnCount - updated.columnCount).coerceAtLeast(0)
+            val nextRowIdx = (range?.startRow ?: 0).coerceIn(0, updated.rows.lastIndex)
+            val nextColIdx = (range?.startCol ?: 0).coerceIn(0, (updated.columnCount - 1).coerceAtLeast(0))
+            survivingCellId = updated.rows.getOrNull(nextRowIdx)?.cells?.getOrNull(nextColIdx)?.let { c ->
+                c.mergedIntoCellId ?: c.id
+            }
+            updated
+        }
+
+        if (blockedBySingleCol) {
+            postToast("La tabla debe tener al menos una columna. Usa «Eliminar tabla» para quitarla.")
+            return
+        }
+        if (removedCount > 0) {
+            _uiState.update {
+                it.copy(
+                    selection = ActiveSelection(
+                        blockId = blockId,
+                        cellId = survivingCellId,
+                        rangeEndCellId = null
+                    )
+                )
+            }
+            postToast(if (removedCount == 1) "Columna eliminada" else "$removedCount columnas eliminadas")
         }
     }
 
     fun mergeTableCellRight(blockId: String) {
         val selCellId = _uiState.value.selection.cellId ?: return
         mutateTableBlock(blockId) { table -> TableEngine.mergeRight(table, selCellId) }
+        _uiState.update { it.copy(selection = it.selection.copy(rangeEndCellId = null)) }
         postToast("Celdas fusionadas horizontalmente")
     }
 
     fun mergeTableCellDown(blockId: String) {
         val selCellId = _uiState.value.selection.cellId ?: return
         mutateTableBlock(blockId) { table -> TableEngine.mergeDown(table, selCellId) }
+        _uiState.update { it.copy(selection = it.selection.copy(rangeEndCellId = null)) }
         postToast("Celdas fusionadas verticalmente")
     }
 
@@ -1458,14 +1664,35 @@ class EditorViewModel(
                 ?: firstCellId
             merged
         }
-        _uiState.update { it.copy(selection = ActiveSelection(blockId = blockId, cellId = anchorCellId)) }
-        postToast("Rango de celdas fusionado")
+        _uiState.update {
+            it.copy(
+                selection = ActiveSelection(
+                    blockId = blockId,
+                    cellId = anchorCellId,
+                    rangeEndCellId = null
+                )
+            )
+        }
+        postToast("Celdas combinadas")
+    }
+
+    fun mergeSelectedTableCells(blockId: String) {
+        val sel = _uiState.value.selection
+        val first = sel.cellId?.takeIf { it != "caption" } ?: return
+        val second = sel.rangeEndCellId ?: return
+        mergeTableCellRange(blockId, first, second)
     }
 
     fun splitTableCell(blockId: String) {
-        val selCellId = _uiState.value.selection.cellId ?: return
-        mutateTableBlock(blockId) { table -> TableEngine.splitCell(table, selCellId) }
-        postToast("Celda dividida")
+        val sel = _uiState.value.selection
+        val selCellId = sel.cellId?.takeIf { it != "caption" } ?: return
+        mutateTableBlock(blockId) { table ->
+            val range = TableEngine.resolveRange(table, selCellId, sel.rangeEndCellId)
+            if (range != null) TableEngine.splitRange(table, range)
+            else TableEngine.splitCell(table, selCellId)
+        }
+        _uiState.update { it.copy(selection = it.selection.copy(rangeEndCellId = null)) }
+        postToast("Celdas divididas")
     }
 
     fun updateTableDesign(
@@ -1475,17 +1702,23 @@ class EditorViewModel(
         cellShadingArgb: Long?,
         updateCellShading: Boolean
     ) {
-        val selCellId = _uiState.value.selection.cellId
+        val sel = _uiState.value.selection
+        val selCellId = sel.cellId
         mutateTableBlock(blockId) { table ->
             var updated = TableEngine.updateBorders(table, borders)
             updated = TableEngine.updateCellPadding(updated, padding)
             if (updateCellShading && selCellId != null && selCellId != "caption") {
-                updated = TableEngine.updateCellShading(updated, selCellId, cellShadingArgb)
+                val range = TableEngine.resolveRange(updated, selCellId, sel.rangeEndCellId)
+                updated = if (range != null) {
+                    TableEngine.updateRangeShading(updated, range, cellShadingArgb)
+                } else {
+                    TableEngine.updateCellShading(updated, selCellId, cellShadingArgb)
+                }
             }
             updated
         }
         dismissDialog()
-        postToast("Bordes y diseño actualizados")
+        postToast("Bordes y sombreado actualizados")
     }
 
     fun adjustTableColumnWidth(blockId: String, delta: Float) {
@@ -1529,7 +1762,11 @@ class EditorViewModel(
             val filtered = doc.blocks.filterNot { it.id == blockId }
             doc.copy(blocks = filtered.ifEmpty { listOf(ParagraphBlock()) })
         }
-        _uiState.update { it.copy(selection = ActiveSelection()) }
+        val fallbackParagraph = _uiState.value.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .firstOrNull()
+        _uiState.update { it.copy(selection = ActiveSelection(blockId = fallbackParagraph?.id)) }
+        postToast("Tabla eliminada")
     }
 
     private fun mutateTableBlock(blockId: String, transform: (TableBlock) -> TableBlock) {
@@ -1795,15 +2032,20 @@ class EditorViewModel(
         val updatedActive = transform(state.activeFormat)
         val sel = state.selection
 
-        // If a table cell is selected, apply bold/italic/color directly to that cell
+        // If a table cell or multi-cell range is selected, apply bold/italic/color/size across the entire selection
         if (sel.blockId != null && sel.cellId != null && sel.cellId != "caption") {
-            mutateTableCell(sel.blockId, sel.cellId) { cell ->
-                cell.copy(
-                    isBold = updatedActive.isBold,
-                    isItalic = updatedActive.isItalic,
-                    textColorArgb = updatedActive.textColorArgb,
-                    fontSizePt = updatedActive.fontSizePt
-                )
+            mutateTableBlock(sel.blockId) { table ->
+                val range = TableEngine.resolveRange(table, sel.cellId, sel.rangeEndCellId)
+                if (range != null) {
+                    TableEngine.updateRangeCells(table, range) { cell ->
+                        cell.copy(
+                            isBold = updatedActive.isBold,
+                            isItalic = updatedActive.isItalic,
+                            textColorArgb = updatedActive.textColorArgb,
+                            fontSizePt = updatedActive.fontSizePt
+                        )
+                    }
+                } else table
             }
             _uiState.update { it.copy(activeFormat = updatedActive) }
             return

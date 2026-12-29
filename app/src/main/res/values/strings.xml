@@ -63,4 +63,13 @@
     <string name="cd_image_watermark">Alternar opacidad de marca de agua</string>
     <string name="cd_image_margin_decrease">Reducir margen alrededor de la imagen</string>
     <string name="cd_image_margin_increase">Aumentar margen alrededor de la imagen</string>
+    <string name="cd_table_delete_menu">Opciones de borrado de tabla y celdas</string>
+    <string name="cd_table_clear_cells">Borrar contenido de las celdas seleccionadas</string>
+    <string name="cd_table_delete_row">Eliminar fila seleccionada</string>
+    <string name="cd_table_delete_col">Eliminar columna seleccionada</string>
+    <string name="cd_table_delete_whole">Eliminar tabla completa</string>
+    <string name="cd_table_range_handle">Arrastrar para ajustar el rango de celdas seleccionadas</string>
+    <string name="cd_toggle_side_panel">Mostrar u ocultar panel lateral de esquema y archivos</string>
+    <string name="cd_side_panel_outline">Esquema y páginas del documento</string>
+    <string name="cd_side_panel_files">Archivos recientes del espacio local</string>
 </resources>

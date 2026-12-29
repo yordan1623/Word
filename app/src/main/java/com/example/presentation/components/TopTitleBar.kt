@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.ViewSidebar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +62,10 @@ fun TopTitleBar(
     onToggleDarkMode: () -> Unit,
     onTitleClick: () -> Unit,
     onOpenLibrary: () -> Unit,
+    showSidePanelToggle: Boolean = false,
+    isSidePanelOpen: Boolean = false,
+    isCompactLandscape: Boolean = false,
+    onToggleSidePanel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalWordPalette.current
@@ -79,12 +84,25 @@ fun TopTitleBar(
                 )
             )
             .statusBarsPadding()
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+            .padding(horizontal = 4.dp, vertical = if (isCompactLandscape) 0.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Quick Access Toolbar (New, Save, Undo, Redo)
+        // Quick Access Toolbar (Optional Tablet Side Panel Toggle + New, Save, Undo, Redo)
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (showSidePanelToggle) {
+                IconButton(
+                    onClick = onToggleSidePanel,
+                    modifier = Modifier.testTag("qat_toggle_side_panel")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ViewSidebar,
+                        contentDescription = stringResource(R.string.cd_toggle_side_panel),
+                        tint = if (isSidePanelOpen) AccentSaveSuccess else WordBlueOnPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
             IconButton(
                 onClick = onNewDocument,
                 modifier = Modifier.testTag("qat_new_button")

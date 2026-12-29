@@ -144,6 +144,8 @@ data class RibbonActions(
 fun WordRibbonBar(
     uiState: EditorUiState,
     actions: RibbonActions,
+    isCompactLandscape: Boolean = false,
+    isWideTablet: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalWordPalette.current
@@ -153,32 +155,55 @@ fun WordRibbonBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.tabStripBg)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.Bottom
+                .padding(horizontal = if (isWideTablet) 10.dp else 6.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            RibbonTab.entries.forEach { tab ->
-                val isSelected = uiState.activeTab == tab && uiState.isRibbonExpanded
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
-                        .background(if (isSelected) palette.ribbonSurface else Color.Transparent)
-                        .clickable { actions.onSelectTab(tab) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag(tab.tag),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = tab.labelEs,
-                        color = if (isSelected) palette.ribbonAccentText else palette.tabInactiveText,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 13.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                        ),
-                        maxLines = 1
-                    )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(if (isWideTablet) 4.dp else 0.dp)
+            ) {
+                RibbonTab.entries.forEach { tab ->
+                    val isSelected = uiState.activeTab == tab && uiState.isRibbonExpanded
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
+                            .background(if (isSelected) palette.ribbonSurface else Color.Transparent)
+                            .clickable { actions.onSelectTab(tab) }
+                            .padding(
+                                horizontal = if (isWideTablet) 16.dp else 12.dp,
+                                vertical = if (isCompactLandscape) 5.dp else 8.dp
+                            )
+                            .testTag(tab.tag),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = tab.labelEs,
+                            color = if (isSelected) palette.ribbonAccentText else palette.tabInactiveText,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = if (isWideTablet) 13.5.sp else 13.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                            ),
+                            maxLines = 1
+                        )
+                    }
                 }
+            }
+
+            if (isWideTablet) {
+                val setup = uiState.document.pageSetup
+                Text(
+                    text = "${setup.pageSize.shortLabelEs} · ${setup.orientation.labelEs} · ${uiState.zoomPercent}%",
+                    color = palette.tabInactiveText.copy(alpha = 0.85f),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
             }
         }
 

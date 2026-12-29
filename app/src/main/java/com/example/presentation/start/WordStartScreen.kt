@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items as lazyListItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -48,11 +50,13 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +72,7 @@ import com.example.domain.model.DocumentTemplateCatalog
 import com.example.domain.model.DocumentTemplateSpec
 import com.example.domain.model.TemplateCategory
 import com.example.domain.model.TemplatePreviewStyle
+import com.example.presentation.responsive.ResponsiveLayoutMetrics
 import com.example.ui.theme.RibbonActiveBg
 import com.example.ui.theme.RibbonActiveBorder
 import com.example.ui.theme.RibbonBorder
@@ -98,9 +103,9 @@ fun WordStartScreen(
     onReturnToEditor: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var activeSection by remember { mutableStateOf(StartNavSection.HOME) }
-    var selectedCategory by remember { mutableStateOf(TemplateCategory.ALL) }
-    var recentFilter by remember { mutableStateOf(RecentFilterTab.RECENT) }
+    var activeSection by rememberSaveable { mutableStateOf(StartNavSection.HOME) }
+    var selectedCategory by rememberSaveable { mutableStateOf(TemplateCategory.ALL) }
+    var recentFilter by rememberSaveable { mutableStateOf(RecentFilterTab.RECENT) }
 
     val filteredTemplates = remember(searchQuery, selectedCategory) {
         DocumentTemplateCatalog.filterTemplates(
@@ -122,17 +127,13 @@ fun WordStartScreen(
             .fillMaxSize()
             .background(RibbonSurface)
     ) {
-        val isExpandedLayout = maxWidth >= 600.dp
-        val gridColumns = when {
-            maxWidth >= 920.dp -> 4
-            maxWidth >= 600.dp -> 3
-            else -> 2
-        }
+        val metrics = ResponsiveLayoutMetrics.compute(maxWidth.value, maxHeight.value)
 
         Row(modifier = Modifier.fillMaxSize()) {
             // LEFT COLUMN: Classic Microsoft Word Royal Blue Sidebar / Navigation Rail
             StartSidebarPanel(
-                isExpandedLayout = isExpandedLayout,
+                isExpandedLayout = metrics.useExpandedStartSidebar,
+                expandedWidthDp = metrics.startSidebarWidthDp,
                 activeSection = activeSection,
                 recentDocuments = recentDocuments,
                 hasActiveDocument = hasActiveDocument,
@@ -151,10 +152,11 @@ fun WordStartScreen(
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
-                // Top Classic Office Search & Greeting Header
+                // Top Classic Office Search & Greeting Header (inline row on landscape/tablets)
                 StartTopHeader(
                     activeSection = activeSection,
                     searchQuery = searchQuery,
+                    isCompactHorizontal = metrics.isLandscapeViewport || metrics.useExpandedStartSidebar,
                     onSearchQueryChange = onSearchQueryChange
                 )
 
@@ -165,23 +167,42 @@ fun WordStartScreen(
                     modifier = Modifier.weight(1f)
                 ) { section ->
                     when (section) {
-                        StartNavSection.HOME -> HomeDashboardContent(
-                            gridColumns = gridColumns,
-                            templates = filteredTemplates,
-                            selectedCategory = selectedCategory,
-                            onSelectCategory = { selectedCategory = it },
-                            recentDocuments = displayedRecents,
-                            recentFilter = recentFilter,
-                            onSelectRecentFilter = { recentFilter = it },
-                            onCreateFromTemplate = onCreateFromTemplate,
-                            onOpenDocument = onOpenDocument,
-                            onTogglePin = onTogglePin,
-                            onDeleteDocument = onDeleteDocument,
-                            onOpenFullExplorer = { activeSection = StartNavSection.OPEN }
-                        )
+                        StartNavSection.HOME -> {
+                            if (metrics.showTwoPaneStartDashboard) {
+                                TwoPaneTabletHomeDashboard(
+                                    gridColumns = metrics.startTemplateColumns,
+                                    templates = filteredTemplates,
+                                    selectedCategory = selectedCategory,
+                                    onSelectCategory = { selectedCategory = it },
+                                    recentDocuments = displayedRecents,
+                                    recentFilter = recentFilter,
+                                    onSelectRecentFilter = { recentFilter = it },
+                                    onCreateFromTemplate = onCreateFromTemplate,
+                                    onOpenDocument = onOpenDocument,
+                                    onTogglePin = onTogglePin,
+                                    onDeleteDocument = onDeleteDocument,
+                                    onOpenFullExplorer = { activeSection = StartNavSection.OPEN }
+                                )
+                            } else {
+                                HomeDashboardContent(
+                                    gridColumns = metrics.startTemplateColumns,
+                                    templates = filteredTemplates,
+                                    selectedCategory = selectedCategory,
+                                    onSelectCategory = { selectedCategory = it },
+                                    recentDocuments = displayedRecents,
+                                    recentFilter = recentFilter,
+                                    onSelectRecentFilter = { recentFilter = it },
+                                    onCreateFromTemplate = onCreateFromTemplate,
+                                    onOpenDocument = onOpenDocument,
+                                    onTogglePin = onTogglePin,
+                                    onDeleteDocument = onDeleteDocument,
+                                    onOpenFullExplorer = { activeSection = StartNavSection.OPEN }
+                                )
+                            }
+                        }
 
                         StartNavSection.NEW -> NewTemplateGalleryContent(
-                            gridColumns = gridColumns,
+                            gridColumns = metrics.startTemplateColumns,
                             templates = filteredTemplates,
                             selectedCategory = selectedCategory,
                             onSelectCategory = { selectedCategory = it },
@@ -189,6 +210,7 @@ fun WordStartScreen(
                         )
 
                         StartNavSection.OPEN -> OpenExplorerContent(
+                            columns = if (metrics.widthDp >= 820f) 2 else 1,
                             documents = displayedRecents,
                             recentFilter = recentFilter,
                             onSelectRecentFilter = { recentFilter = it },
@@ -210,6 +232,7 @@ fun WordStartScreen(
 private fun StartTopHeader(
     activeSection: StartNavSection,
     searchQuery: String,
+    isCompactHorizontal: Boolean,
     onSearchQueryChange: (String) -> Unit
 ) {
     val heading = when (activeSection) {
@@ -218,22 +241,7 @@ private fun StartTopHeader(
         StartNavSection.OPEN -> "Abrir desde almacenamiento local"
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(RibbonSurfaceElevated)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text(
-            text = heading,
-            style = MaterialTheme.typography.titleLarge.copy(
-                fontWeight = FontWeight.Bold,
-                fontSize = 20.sp
-            ),
-            color = RibbonIconDefault
-        )
-
+    val searchField: @Composable (Modifier) -> Unit = { fieldModifier ->
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
@@ -273,10 +281,180 @@ private fun StartTopHeader(
                 focusedContainerColor = Color.White,
                 unfocusedContainerColor = RibbonSurface
             ),
+            modifier = fieldModifier.testTag("start_search_input")
+        )
+    }
+
+    if (isCompactHorizontal) {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("start_search_input")
-        )
+                .background(RibbonSurfaceElevated)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = heading,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp
+                ),
+                color = RibbonIconDefault,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(0.55f, fill = false)
+            )
+            searchField(Modifier.weight(1f))
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(RibbonSurfaceElevated)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = heading,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp
+                ),
+                color = RibbonIconDefault
+            )
+            searchField(Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun TwoPaneTabletHomeDashboard(
+    gridColumns: Int,
+    templates: List<DocumentTemplateSpec>,
+    selectedCategory: TemplateCategory,
+    onSelectCategory: (TemplateCategory) -> Unit,
+    recentDocuments: List<DocumentSummary>,
+    recentFilter: RecentFilterTab,
+    onSelectRecentFilter: (RecentFilterTab) -> Unit,
+    onCreateFromTemplate: (DocumentTemplateSpec) -> Unit,
+    onOpenDocument: (String) -> Unit,
+    onTogglePin: (String, Boolean) -> Unit,
+    onDeleteDocument: (String) -> Unit,
+    onOpenFullExplorer: () -> Unit
+) {
+    val blankSpec = DocumentTemplateCatalog.templates.first()
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("start_two_pane_tablet_dashboard")
+    ) {
+        // Left Pane: Blank Document CTA + Multi-column Template Gallery
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(gridColumns),
+            modifier = Modifier
+                .weight(1.35f)
+                .fillMaxHeight(),
+            contentPadding = PaddingValues(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item(span = { GridItemSpan(gridColumns) }) {
+                FeaturedBlankBanner(onClick = { onCreateFromTemplate(blankSpec) })
+            }
+            item(span = { GridItemSpan(gridColumns) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Plantillas profesionales",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = RibbonIconDefault
+                    )
+                    CategoryChipRow(
+                        selectedCategory = selectedCategory,
+                        onSelectCategory = onSelectCategory
+                    )
+                }
+            }
+            items(templates, key = { "tablet_tpl_${it.id}" }) { spec ->
+                TemplateCardItem(
+                    spec = spec,
+                    onClick = { onCreateFromTemplate(spec) }
+                )
+            }
+        }
+
+        VerticalDivider(thickness = 1.dp, color = RibbonBorder)
+
+        // Right Pane: Dedicated Recent & Pinned Files Panel always visible in Tablet Landscape
+        Column(
+            modifier = Modifier
+                .weight(0.85f)
+                .fillMaxHeight()
+                .background(RibbonSurfaceElevated)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RecentFilterTab.entries.forEach { tab ->
+                        val selected = recentFilter == tab
+                        Column(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { onSelectRecentFilter(tab) }
+                                .padding(vertical = 4.dp)
+                                .testTag("recent_tab_${tab.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = tab.labelEs,
+                                color = if (selected) WordBluePrimary else RibbonIconMuted,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 14.sp
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(if (selected) 36.dp else 0.dp)
+                                    .height(2.5.dp)
+                                    .background(WordBluePrimary, RoundedCornerShape(2.dp))
+                            )
+                        }
+                    }
+                }
+                TextButton(
+                    onClick = onOpenFullExplorer,
+                    modifier = Modifier.testTag("home_open_all_files")
+                ) {
+                    Text("Ver todos", color = WordBluePrimary, fontSize = 12.5.sp)
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            if (recentDocuments.isEmpty()) {
+                EmptyRecentFilesCard(isPinnedFilter = recentFilter == RecentFilterTab.PINNED)
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    lazyListItems(recentDocuments, key = { "tablet_recent_${it.id}" }) { doc ->
+                        RecentDocumentRowCard(
+                            doc = doc,
+                            canDelete = recentDocuments.size > 1,
+                            onOpen = { onOpenDocument(doc.id) },
+                            onTogglePin = { onTogglePin(doc.id, !doc.isPinned) },
+                            onDelete = { onDeleteDocument(doc.id) }
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -436,6 +614,7 @@ private fun NewTemplateGalleryContent(
 
 @Composable
 private fun OpenExplorerContent(
+    columns: Int,
     documents: List<DocumentSummary>,
     recentFilter: RecentFilterTab,
     onSelectRecentFilter: (RecentFilterTab) -> Unit,
@@ -445,12 +624,13 @@ private fun OpenExplorerContent(
     onCreateBlank: () -> Unit
 ) {
     LazyVerticalGrid(
-        columns = GridCells.Fixed(1),
+        columns = GridCells.Fixed(columns),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item {
+        item(span = { GridItemSpan(columns) }) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -486,7 +666,7 @@ private fun OpenExplorerContent(
         }
 
         if (documents.isEmpty()) {
-            item {
+            item(span = { GridItemSpan(columns) }) {
                 EmptyRecentFilesCard(isPinnedFilter = recentFilter == RecentFilterTab.PINNED)
             }
         } else {

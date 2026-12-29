@@ -670,5 +670,164 @@ class WordEngineUnitTest {
         assertEquals(0f, behindInsets.leftInsetDp, 0.01f)
     }
 
+    @Test
+    fun tableMultiCellRangeSelectionFormattingAndSafeDeletionWorkAccurately() {
+        // Build a 4x4 table with distinct text in every cell
+        val base = com.example.domain.engine.TableEngine.createTable(
+            rowCount = 4,
+            colCount = 4,
+            includeHeader = false
+        ).let { table ->
+            table.copy(
+                rows = table.rows.mapIndexed { r, row ->
+                    row.copy(
+                        cells = row.cells.mapIndexed { c, cell ->
+                            cell.copy(text = "R${r}C${c}")
+                        }
+                    )
+                }
+            )
+        }
+
+        // 1. Resolve contiguous 2x2 range (rows 1..2, cols 1..2)
+        val anchorId = base.rows[1].cells[1].id
+        val endId = base.rows[2].cells[2].id
+        val range = com.example.domain.engine.TableEngine.resolveRange(base, anchorId, endId)!!
+        assertEquals(1, range.startRow)
+        assertEquals(2, range.endRow)
+        assertEquals(1, range.startCol)
+        assertEquals(2, range.endCol)
+        assertTrue(range.isMultiCell)
+        assertEquals(4, com.example.domain.engine.TableEngine.collectAnchorCellIdsInRange(base, range).size)
+        assertTrue(com.example.domain.engine.TableEngine.canMergeSelection(base, range))
+        assertFalse(com.example.domain.engine.TableEngine.canSplitSelection(base, range))
+
+        // 2. Group formatting applies ONLY to cells inside the range
+        val aligned = com.example.domain.engine.TableEngine.updateRangeAlignment(
+            base,
+            range,
+            com.example.domain.model.TextAlignment.RIGHT
+        )
+        val shaded = com.example.domain.engine.TableEngine.updateRangeShading(
+            aligned,
+            range,
+            0xFFEAF2FFL
+        )
+        val styled = com.example.domain.engine.TableEngine.updateRangeCells(shaded, range) {
+            it.copy(isBold = true, isItalic = true)
+        }
+        assertEquals(com.example.domain.model.TextAlignment.RIGHT, styled.rows[1].cells[1].alignment)
+        assertEquals(com.example.domain.model.TextAlignment.RIGHT, styled.rows[2].cells[2].alignment)
+        assertEquals(0xFFEAF2FFL, styled.rows[2].cells[1].backgroundColorArgb)
+        assertTrue(styled.rows[1].cells[2].isBold && styled.rows[1].cells[2].isItalic)
+        // Cells outside range stay untouched
+        assertEquals(com.example.domain.model.TextAlignment.CENTER, styled.rows[0].cells[0].alignment)
+        assertEquals(null, styled.rows[0].cells[0].backgroundColorArgb)
+        assertFalse(styled.rows[0].cells[0].isBold)
+
+        // 3. Merging the selected range preserves text from all 4 cells and supports span-expanded range & split
+        val merged = com.example.domain.engine.TableEngine.mergeRange(styled, anchorId, endId)
+        val mergedAnchor = merged.rows[1].cells[1]
+        assertEquals(2, mergedAnchor.rowSpan)
+        assertEquals(2, mergedAnchor.colSpan)
+        assertEquals("R1C1 R1C2 R2C1 R2C2", mergedAnchor.text)
+
+        // Selecting across a partial overlap with the merged cell expands cleanly to include the whole span
+        val expandedRange = com.example.domain.engine.TableEngine.resolveRange(
+            merged,
+            merged.rows[0].cells[1].id,
+            merged.rows[1].cells[1].id
+        )!!
+        assertEquals(0, expandedRange.startRow)
+        assertEquals(2, expandedRange.endRow)
+        assertEquals(1, expandedRange.startCol)
+        assertEquals(2, expandedRange.endCol)
+        assertTrue(com.example.domain.engine.TableEngine.canSplitSelection(merged, expandedRange))
+
+        val split = com.example.domain.engine.TableEngine.splitRange(merged, expandedRange)
+        assertEquals(1, split.rows[1].cells[1].rowSpan)
+        assertEquals(1, split.rows[1].cells[1].colSpan)
+        assertTrue(split.rows.flatten().none { it.isMergedContinuation })
+
+        // 4. Clear cells content clears ONLY text inside the range without altering row/col count or outside cells
+        val cleared = com.example.domain.engine.TableEngine.clearCellsContent(styled, range)
+        assertEquals(4, cleared.rows.size)
+        assertEquals(4, cleared.columnCount)
+        assertEquals("", cleared.rows[1].cells[1].text)
+        assertEquals("", cleared.rows[2].cells[2].text)
+        assertEquals("R0C0", cleared.rows[0].cells[0].text)
+        assertEquals("R3C3", cleared.rows[3].cells[3].text)
+
+        // 5. Delete rows in range removes ONLY the 2 selected rows (rows 1..2 -> 2 rows remain)
+        val rowsDeleted = com.example.domain.engine.TableEngine.deleteRowsInRange(styled, range)
+        assertEquals(2, rowsDeleted.rows.size)
+        assertEquals("R0C0", rowsDeleted.rows[0].cells[0].text)
+        assertEquals("R3C0", rowsDeleted.rows[1].cells[0].text)
+
+        // Even selecting all rows preserves at least 1 row so the table is never accidentally destroyed
+        val allRowsRange = com.example.domain.engine.TableCellRange(0, rowsDeleted.rows.lastIndex, 0, 0)
+        val safeRowFloor = com.example.domain.engine.TableEngine.deleteRowsInRange(rowsDeleted, allRowsRange)
+        assertEquals(1, safeRowFloor.rows.size)
+
+        // 6. Delete columns in range removes ONLY the 2 selected columns (cols 1..2 -> 2 cols remain)
+        val colsDeleted = com.example.domain.engine.TableEngine.deleteColumnsInRange(styled, range)
+        assertEquals(2, colsDeleted.columnCount)
+        assertEquals("R0C0", colsDeleted.rows[0].cells[0].text)
+        assertEquals("R0C3", colsDeleted.rows[0].cells[1].text)
+
+        // Even selecting all columns preserves at least 1 column
+        val allColsRange = com.example.domain.engine.TableCellRange(0, 0, 0, colsDeleted.columnCount - 1)
+        val safeColFloor = com.example.domain.engine.TableEngine.deleteColumnsInRange(colsDeleted, allColsRange)
+        assertEquals(1, safeColFloor.columnCount)
+    }
+
+    @Test
+    fun responsiveLayoutMetricsAdaptAcrossPhoneAndTabletOrientations() {
+        // 1. Phone Portrait (390 x 844 dp)
+        val phonePortrait = com.example.presentation.responsive.ResponsiveLayoutMetrics.compute(390f, 844f)
+        assertEquals(com.example.presentation.responsive.WindowWidthTier.COMPACT, phonePortrait.widthTier)
+        assertFalse(phonePortrait.isLandscapeViewport)
+        assertFalse(phonePortrait.useExpandedStartSidebar)
+        assertFalse(phonePortrait.showTwoPaneStartDashboard)
+        assertEquals(2, phonePortrait.startTemplateColumns)
+        assertFalse(phonePortrait.showEditorSidePanelCapable)
+        assertFalse(phonePortrait.useSideBySidePdfPreview)
+        assertFalse(phonePortrait.useReadingTwoPageSpread)
+
+        // 2. Phone Landscape (800 x 390 dp) — short height compacts ribbon chrome cleanly
+        val phoneLandscape = com.example.presentation.responsive.ResponsiveLayoutMetrics.compute(800f, 390f)
+        assertEquals(com.example.presentation.responsive.WindowWidthTier.MEDIUM, phoneLandscape.widthTier)
+        assertTrue(phoneLandscape.isLandscapeViewport)
+        assertTrue(phoneLandscape.isShortHeightLandscape)
+        assertTrue(phoneLandscape.useCompactRibbonChrome)
+        assertFalse(phoneLandscape.showEditorSidePanelCapable)
+        assertTrue(phoneLandscape.useSideBySidePdfPreview)
+
+        // 3. Tablet Portrait (768 x 1024 dp)
+        val tabletPortrait = com.example.presentation.responsive.ResponsiveLayoutMetrics.compute(768f, 1024f)
+        assertEquals(com.example.presentation.responsive.WindowWidthTier.MEDIUM, tabletPortrait.widthTier)
+        assertTrue(tabletPortrait.isTabletPortrait)
+        assertTrue(tabletPortrait.useExpandedStartSidebar)
+        assertEquals(3, tabletPortrait.startTemplateColumns)
+        assertTrue(tabletPortrait.useSideBySidePdfPreview)
+        assertTrue(tabletPortrait.useSideBySideTemplateDialog)
+
+        // 4. Tablet Landscape (1280 x 800 dp) — full 2-pane dashboard, editor side panel, wide ribbon, 2-page reading spread
+        val tabletLandscape = com.example.presentation.responsive.ResponsiveLayoutMetrics.compute(1280f, 800f)
+        assertEquals(com.example.presentation.responsive.WindowWidthTier.EXPANDED, tabletLandscape.widthTier)
+        assertTrue(tabletLandscape.isTabletLandscape)
+        assertTrue(tabletLandscape.useExpandedStartSidebar)
+        assertTrue(tabletLandscape.showTwoPaneStartDashboard)
+        assertEquals(4, tabletLandscape.startTemplateColumns)
+        assertTrue(tabletLandscape.showEditorSidePanelCapable)
+        assertTrue(tabletLandscape.useWideRibbonLayout)
+        assertFalse(tabletLandscape.useCompactRibbonChrome)
+        assertTrue(tabletLandscape.useSideBySidePdfPreview)
+        assertTrue(tabletLandscape.useSideBySideTemplateDialog)
+        assertTrue(tabletLandscape.useReadingTwoPageSpread)
+        assertTrue(tabletLandscape.maxPortraitPageWidthDp.value >= 640f)
+        assertTrue(tabletLandscape.maxLandscapePageWidthDp.value >= 820f)
+    }
+
     private fun List<TableRowModel>.flatten(): List<TableCellModel> = flatMap { it.cells }
 }

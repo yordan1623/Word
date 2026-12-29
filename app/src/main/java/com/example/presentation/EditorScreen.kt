@@ -7,15 +7,21 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -64,6 +70,8 @@ import com.example.presentation.input.rememberDocumentCursorScrollController
 import com.example.presentation.pdf.PdfExportPreviewDialog
 import com.example.presentation.reading.FocusModeFloatingBar
 import com.example.presentation.reading.ReadingModeView
+import com.example.presentation.responsive.ResponsiveLayoutMetrics
+import com.example.presentation.responsive.TabletWorkspaceSidePanel
 import com.example.presentation.ribbon.RibbonActions
 import com.example.presentation.ribbon.WordRibbonBar
 import com.example.presentation.start.WordStartScreen
@@ -90,6 +98,14 @@ fun EditorScreen(
     val shortcutRegistry = remember { ShortcutRegistry() }
     var isFindBarFocused by remember { mutableStateOf(false) }
     var gestureFeedback by remember { mutableStateOf<String?>(null) }
+
+    // Hoisted canvas scroll states persist smoothly across orientation changes and Reading/Focus transitions
+    val canvasListState = rememberLazyListState()
+    val canvasHScrollState = rememberScrollState()
+    val cursorScrollController = rememberDocumentCursorScrollController(
+        listState = canvasListState,
+        horizontalScrollState = canvasHScrollState
+    )
 
     // Zero-permission Android Photo Picker (PNG, JPG, WebP) — Google Play Policy compliant
     val imagePickerLauncher = rememberLauncherForActivityResult(
@@ -247,8 +263,11 @@ fun EditorScreen(
             onOpenContextMenu = viewModel::showContextMenu,
             tableCallbacks = TableEditorCallbacks(
                 onSelectCell = viewModel::selectTableCell,
+                onSelectCellRange = viewModel::selectTableCellRange,
+                onClearRangeSelection = viewModel::clearTableRangeSelection,
                 onCaptionChange = viewModel::updateTableCaption,
                 onCellTextChange = viewModel::updateTableCellText,
+                onClearCellsContent = viewModel::clearSelectedTableCells,
                 onInsertRowAbove = { id -> viewModel.insertTableRow(id, insertBelow = false) },
                 onInsertRowBelow = { id -> viewModel.insertTableRow(id, insertBelow = true) },
                 onDeleteRow = viewModel::deleteTableRow,
@@ -258,7 +277,9 @@ fun EditorScreen(
                 onMergeRight = viewModel::mergeTableCellRight,
                 onMergeDown = viewModel::mergeTableCellDown,
                 onMergeRange = viewModel::mergeTableCellRange,
+                onMergeSelectedRange = viewModel::mergeSelectedTableCells,
                 onSplitCell = viewModel::splitTableCell,
+                onApplyRangeAlignment = viewModel::applyTableRangeAlignment,
                 onOpenBordersDialog = { id -> viewModel.openDialog(EditorDialog.TableBordersInspector(id)) },
                 onToggleHeaderRow = viewModel::toggleTableHeaderRow,
                 onToggleBandedRows = viewModel::toggleTableBandedRows,
@@ -322,178 +343,227 @@ fun EditorScreen(
                             val palette = LocalWordPalette.current
                             val isFocusMode = uiState.workspaceMode == EditorWorkspaceMode.FOCUS
                             val isShortcutScopeEnabled = uiState.activeDialog == EditorDialog.None && !isFindBarFocused
-                            val canvasListState = rememberLazyListState()
-                            val canvasHScrollState = rememberScrollState()
-                            val cursorScrollController = rememberDocumentCursorScrollController(
-                                listState = canvasListState,
-                                horizontalScrollState = canvasHScrollState
-                            )
 
-                            EditorKeyboardShortcutScope(
-                                enabled = isShortcutScopeEnabled,
-                                registry = shortcutRegistry,
-                                dispatcher = viewModel,
-                                onEscape = {
-                                    when {
-                                        dictationSession.state.isListening -> dictationSession.stopDictation()
-                                        uiState.isContextMenuVisible -> viewModel.dismissContextMenu()
-                                        uiState.isSearchBarVisible -> viewModel.toggleSearchBar()
-                                    }
-                                },
-                                onShortcutTriggered = { feedback -> gestureFeedback = feedback },
+                            BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .background(palette.workspaceCanvas)
-                                    .imePadding()
                             ) {
-                                Column(modifier = Modifier.fillMaxSize()) {
-                                    AnimatedVisibility(
-                                        visible = !isFocusMode,
-                                        enter = expandVertically(tween(200)) + fadeIn(tween(180)),
-                                        exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
-                                    ) {
-                                        Column {
-                                            TopTitleBar(
-                                                documentTitle = uiState.document.title,
-                                                saveStatus = uiState.saveStatus,
-                                                canUndo = uiState.canUndo,
-                                                canRedo = uiState.canRedo,
-                                                isDarkMode = uiState.isDarkMode,
-                                                isDictating = dictationSession.state.isListening,
-                                                onNewDocument = viewModel::createNewDocument,
-                                                onSaveDocument = viewModel::saveNow,
-                                                onUndo = viewModel::undo,
-                                                onRedo = viewModel::redo,
-                                                onToggleDictation = dictationSession.toggleDictation,
-                                                onToggleDarkMode = viewModel::toggleDarkMode,
-                                                onTitleClick = { viewModel.openDialog(EditorDialog.RenameDocument) },
-                                                onOpenLibrary = viewModel::navigateToStartHome
-                                            )
+                                val metrics = ResponsiveLayoutMetrics.compute(maxWidth.value, maxHeight.value)
 
-                                            WordRibbonBar(
-                                                uiState = uiState,
-                                                actions = ribbonActions
-                                            )
-
-                                            FindReplaceBar(
-                                                visible = uiState.isSearchBarVisible,
-                                                searchQuery = uiState.searchQuery,
-                                                replaceQuery = uiState.replaceQuery,
-                                                matchCount = uiState.searchMatches.size,
-                                                focusReplaceEpoch = uiState.focusReplaceFieldEpoch,
-                                                onFocusStateChanged = { isFindBarFocused = it },
-                                                onSearchQueryChange = viewModel::updateSearchQuery,
-                                                onReplaceQueryChange = viewModel::updateReplaceQuery,
-                                                onReplaceAll = viewModel::replaceAllMatches,
-                                                onClose = viewModel::toggleSearchBar
-                                            )
+                                EditorKeyboardShortcutScope(
+                                    enabled = isShortcutScopeEnabled,
+                                    registry = shortcutRegistry,
+                                    dispatcher = viewModel,
+                                    onEscape = {
+                                        when {
+                                            dictationSession.state.isListening -> dictationSession.stopDictation()
+                                            uiState.isContextMenuVisible -> viewModel.dismissContextMenu()
+                                            uiState.isSearchBarVisible -> viewModel.toggleSearchBar()
                                         }
-                                    }
-
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        if (uiState.isLoading) {
-                                            Box(
-                                                modifier = Modifier.fillMaxSize(),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                CircularProgressIndicator(color = palette.ribbonAccentText)
-                                            }
-                                        } else {
-                                            DocumentCanvas(
-                                                uiState = uiState,
-                                                callbacks = canvasCallbacks,
-                                                forceHideRulers = isFocusMode,
-                                                cursorController = cursorScrollController
-                                            )
-                                        }
-
-                                        // Contextual Image Properties & Text Wrapping Toolbar when an image is selected
-                                        val selectedImage = remember(uiState.document.blocks, uiState.selection.blockId) {
-                                            uiState.document.blocks
-                                                .filterIsInstance<ImageBlock>()
-                                                .firstOrNull { it.id == uiState.selection.blockId }
-                                        }
-                                        ImagePropertiesPanel(
-                                            selectedImage = selectedImage,
-                                            callbacks = canvasCallbacks.imageCallbacks,
-                                            modifier = Modifier.align(Alignment.TopCenter)
-                                        )
-
-                                        // Floating Contextual Action Menu (Long Press / Double Tap / Triple Tap)
-                                        FloatingContextActionMenu(
-                                            visible = uiState.isContextMenuVisible && selectedImage == null,
-                                            selectedText = viewModel.selectedPlainText(),
-                                            activeFormat = uiState.activeFormat,
-                                            dispatcher = viewModel,
-                                            onDismiss = viewModel::dismissContextMenu,
-                                            onFeedback = { gestureFeedback = it },
-                                            modifier = Modifier
-                                                .align(Alignment.TopCenter)
-                                                .padding(top = 6.dp)
-                                        )
-
-                                        // Live Voice-to-Text Dictation HUD (waveform + interim words + stop)
-                                        VoiceDictationHud(
-                                            state = dictationSession.state,
-                                            onStop = dictationSession.stopDictation,
-                                            modifier = Modifier
-                                                .align(Alignment.BottomCenter)
-                                                .padding(bottom = 8.dp)
-                                        )
-
-                                        // Transient Visual HUD Pill for Keyboard Shortcuts & Multi-Touch Gestures
-                                        GestureFeedbackPill(
-                                            label = if (dictationSession.state.isListening) null else gestureFeedback,
-                                            modifier = Modifier
-                                                .align(Alignment.BottomCenter)
-                                                .padding(bottom = 12.dp)
-                                        )
-                                    }
-
-                                    AnimatedVisibility(
-                                        visible = !isFocusMode,
-                                        enter = expandVertically(tween(200)) + fadeIn(tween(180)),
-                                        exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
-                                    ) {
-                                        val trackedCursor = cursorScrollController.activeCursor
-                                        WordStatusBar(
-                                            currentPage = uiState.currentPageNumber,
-                                            totalPages = uiState.pages.size.coerceAtLeast(1),
-                                            cursorLine = trackedCursor?.documentLineNumber ?: 1,
-                                            cursorColumn = trackedCursor?.columnNumber ?: 1,
-                                            wordCount = uiState.stats.wordCount,
-                                            language = uiState.document.language,
-                                            zoomPercent = uiState.zoomPercent,
-                                            onCursorPositionClick = {
-                                                cursorScrollController.scrollToActiveCursor()
-                                            },
-                                            onWordCountClick = { viewModel.openDialog(EditorDialog.WordStats) },
-                                            onLanguageClick = { viewModel.openDialog(EditorDialog.LanguagePicker) },
-                                            onToggleReadingMode = viewModel::toggleReadingMode,
-                                            onToggleFocusMode = viewModel::toggleFocusMode,
-                                            onSearchClick = viewModel::toggleSearchBar,
-                                            onZoomOut = { viewModel.stepZoom(-10) },
-                                            onZoomIn = { viewModel.stepZoom(10) },
-                                            onResetZoom = { viewModel.setZoomPercent(100) }
-                                        )
-                                    }
-                                }
-
-                                AnimatedVisibility(
-                                    visible = isFocusMode,
-                                    enter = fadeIn(tween(220)),
-                                    exit = fadeOut(tween(160)),
-                                    modifier = Modifier.align(Alignment.TopEnd)
+                                    },
+                                    onShortcutTriggered = { feedback -> gestureFeedback = feedback },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(palette.workspaceCanvas)
+                                        .imePadding()
                                 ) {
-                                    FocusModeFloatingBar(
-                                        documentTitle = uiState.document.title,
-                                        wordCount = uiState.stats.wordCount,
-                                        isDarkMode = uiState.isDarkMode,
-                                        isDictating = dictationSession.state.isListening,
-                                        onToggleDictation = dictationSession.toggleDictation,
-                                        onToggleDarkMode = viewModel::toggleDarkMode,
-                                        onExitFocusMode = { viewModel.setWorkspaceMode(EditorWorkspaceMode.STANDARD) }
-                                    )
+                                    Column(modifier = Modifier.fillMaxSize()) {
+                                        AnimatedVisibility(
+                                            visible = !isFocusMode,
+                                            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                                            exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+                                        ) {
+                                            Column {
+                                                TopTitleBar(
+                                                    documentTitle = uiState.document.title,
+                                                    saveStatus = uiState.saveStatus,
+                                                    canUndo = uiState.canUndo,
+                                                    canRedo = uiState.canRedo,
+                                                    isDarkMode = uiState.isDarkMode,
+                                                    isDictating = dictationSession.state.isListening,
+                                                    onNewDocument = viewModel::createNewDocument,
+                                                    onSaveDocument = viewModel::saveNow,
+                                                    onUndo = viewModel::undo,
+                                                    onRedo = viewModel::redo,
+                                                    onToggleDictation = dictationSession.toggleDictation,
+                                                    onToggleDarkMode = viewModel::toggleDarkMode,
+                                                    onTitleClick = { viewModel.openDialog(EditorDialog.RenameDocument) },
+                                                    onOpenLibrary = viewModel::navigateToStartHome,
+                                                    showSidePanelToggle = metrics.showEditorSidePanelCapable,
+                                                    isSidePanelOpen = uiState.isTabletSidePanelVisible,
+                                                    isCompactLandscape = metrics.useCompactRibbonChrome,
+                                                    onToggleSidePanel = viewModel::toggleTabletSidePanel
+                                                )
+
+                                                WordRibbonBar(
+                                                    uiState = uiState,
+                                                    actions = ribbonActions,
+                                                    isCompactLandscape = metrics.useCompactRibbonChrome,
+                                                    isWideTablet = metrics.useWideRibbonLayout
+                                                )
+
+                                                FindReplaceBar(
+                                                    visible = uiState.isSearchBarVisible,
+                                                    searchQuery = uiState.searchQuery,
+                                                    replaceQuery = uiState.replaceQuery,
+                                                    matchCount = uiState.searchMatches.size,
+                                                    focusReplaceEpoch = uiState.focusReplaceFieldEpoch,
+                                                    onFocusStateChanged = { isFindBarFocused = it },
+                                                    onSearchQueryChange = viewModel::updateSearchQuery,
+                                                    onReplaceQueryChange = viewModel::updateReplaceQuery,
+                                                    onReplaceAll = viewModel::replaceAllMatches,
+                                                    onClose = viewModel::toggleSearchBar
+                                                )
+                                            }
+                                        }
+
+                                        // Adaptive Editor Body: Collapsible Tablet Side Panel + Document Canvas
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth()
+                                        ) {
+                                            AnimatedVisibility(
+                                                visible = metrics.showEditorSidePanelCapable &&
+                                                    uiState.isTabletSidePanelVisible &&
+                                                    !isFocusMode,
+                                                enter = expandHorizontally(tween(220)) + fadeIn(tween(180)),
+                                                exit = shrinkHorizontally(tween(180)) + fadeOut(tween(140))
+                                            ) {
+                                                TabletWorkspaceSidePanel(
+                                                    widthDp = metrics.editorSidePanelWidthDp,
+                                                    activeTab = uiState.tabletSidePanelTab,
+                                                    document = uiState.document,
+                                                    pages = uiState.pages,
+                                                    stats = uiState.stats,
+                                                    currentPageNumber = uiState.currentPageNumber,
+                                                    activeBlockId = uiState.selection.blockId,
+                                                    recentDocuments = uiState.savedDocuments,
+                                                    onSelectTab = viewModel::selectTabletSidePanelTab,
+                                                    onJumpToBlock = viewModel::jumpToBlock,
+                                                    onJumpToPage = { pageNum ->
+                                                        coroutineScope.launch {
+                                                            val idx = (pageNum - 1).coerceIn(0, (uiState.pages.size - 1).coerceAtLeast(0))
+                                                            canvasListState.animateScrollToItem(idx)
+                                                        }
+                                                    },
+                                                    onOpenDocument = viewModel::openDocumentById,
+                                                    onNewDocument = viewModel::createNewDocument,
+                                                    onClosePanel = viewModel::toggleTabletSidePanel
+                                                )
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxHeight()
+                                            ) {
+                                                if (uiState.isLoading) {
+                                                    Box(
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        CircularProgressIndicator(color = palette.ribbonAccentText)
+                                                    }
+                                                } else {
+                                                    DocumentCanvas(
+                                                        uiState = uiState,
+                                                        callbacks = canvasCallbacks,
+                                                        forceHideRulers = isFocusMode,
+                                                        cursorController = cursorScrollController
+                                                    )
+                                                }
+
+                                                // Contextual Image Properties & Text Wrapping Toolbar when an image is selected
+                                                val selectedImage = remember(uiState.document.blocks, uiState.selection.blockId) {
+                                                    uiState.document.blocks
+                                                        .filterIsInstance<ImageBlock>()
+                                                        .firstOrNull { it.id == uiState.selection.blockId }
+                                                }
+                                                ImagePropertiesPanel(
+                                                    selectedImage = selectedImage,
+                                                    callbacks = canvasCallbacks.imageCallbacks,
+                                                    modifier = Modifier.align(Alignment.TopCenter)
+                                                )
+
+                                                // Floating Contextual Action Menu (Long Press / Double Tap / Triple Tap)
+                                                FloatingContextActionMenu(
+                                                    visible = uiState.isContextMenuVisible && selectedImage == null,
+                                                    selectedText = viewModel.selectedPlainText(),
+                                                    activeFormat = uiState.activeFormat,
+                                                    dispatcher = viewModel,
+                                                    onDismiss = viewModel::dismissContextMenu,
+                                                    onFeedback = { gestureFeedback = it },
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopCenter)
+                                                        .padding(top = 6.dp)
+                                                )
+
+                                                // Live Voice-to-Text Dictation HUD (waveform + interim words + stop)
+                                                VoiceDictationHud(
+                                                    state = dictationSession.state,
+                                                    onStop = dictationSession.stopDictation,
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomCenter)
+                                                        .padding(bottom = 8.dp)
+                                                )
+
+                                                // Transient Visual HUD Pill for Keyboard Shortcuts & Multi-Touch Gestures
+                                                GestureFeedbackPill(
+                                                    label = if (dictationSession.state.isListening) null else gestureFeedback,
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomCenter)
+                                                        .padding(bottom = 12.dp)
+                                                )
+                                            }
+                                        }
+
+                                        AnimatedVisibility(
+                                            visible = !isFocusMode,
+                                            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                                            exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
+                                        ) {
+                                            val trackedCursor = cursorScrollController.activeCursor
+                                            WordStatusBar(
+                                                currentPage = uiState.currentPageNumber,
+                                                totalPages = uiState.pages.size.coerceAtLeast(1),
+                                                cursorLine = trackedCursor?.documentLineNumber ?: 1,
+                                                cursorColumn = trackedCursor?.columnNumber ?: 1,
+                                                wordCount = uiState.stats.wordCount,
+                                                language = uiState.document.language,
+                                                zoomPercent = uiState.zoomPercent,
+                                                onCursorPositionClick = {
+                                                    cursorScrollController.scrollToActiveCursor()
+                                                },
+                                                onWordCountClick = { viewModel.openDialog(EditorDialog.WordStats) },
+                                                onLanguageClick = { viewModel.openDialog(EditorDialog.LanguagePicker) },
+                                                onToggleReadingMode = viewModel::toggleReadingMode,
+                                                onToggleFocusMode = viewModel::toggleFocusMode,
+                                                onSearchClick = viewModel::toggleSearchBar,
+                                                onZoomOut = { viewModel.stepZoom(-10) },
+                                                onZoomIn = { viewModel.stepZoom(10) },
+                                                onResetZoom = { viewModel.setZoomPercent(100) }
+                                            )
+                                        }
+                                    }
+
+                                    AnimatedVisibility(
+                                        visible = isFocusMode,
+                                        enter = fadeIn(tween(220)),
+                                        exit = fadeOut(tween(160)),
+                                        modifier = Modifier.align(Alignment.TopEnd)
+                                    ) {
+                                        FocusModeFloatingBar(
+                                            documentTitle = uiState.document.title,
+                                            wordCount = uiState.stats.wordCount,
+                                            isDarkMode = uiState.isDarkMode,
+                                            isDictating = dictationSession.state.isListening,
+                                            onToggleDictation = dictationSession.toggleDictation,
+                                            onToggleDarkMode = viewModel::toggleDarkMode,
+                                            onExitFocusMode = { viewModel.setWorkspaceMode(EditorWorkspaceMode.STANDARD) }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -543,10 +613,17 @@ fun EditorScreen(
             if (targetTable != null) {
                 val activeCellId = uiState.selection.cellId?.takeIf { it != "caption" }
                 val activeCell = activeCellId?.let { TableEngine.locateCell(targetTable, it)?.cell }
+                val activeRange = activeCellId?.let {
+                    TableEngine.resolveRange(targetTable, it, uiState.selection.rangeEndCellId)
+                }
+                val selectedCount = activeRange?.let {
+                    TableEngine.collectAnchorCellIdsInRange(targetTable, it).size
+                } ?: if (activeCell != null) 1 else 0
                 TableBordersAndShadingDialog(
                     table = targetTable,
                     selectedCellBgArgb = activeCell?.backgroundColorArgb,
                     hasSelectedCell = activeCell != null,
+                    selectedCellCount = selectedCount,
                     onApply = { borders, padding, shading, shadingChanged ->
                         viewModel.updateTableDesign(
                             blockId = targetTable.id,

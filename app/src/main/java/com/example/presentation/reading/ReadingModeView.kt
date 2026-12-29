@@ -6,10 +6,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -93,6 +95,7 @@ import com.example.domain.model.TextAlignment
 import com.example.domain.model.TextScript
 import com.example.presentation.components.DocumentImageVisual
 import com.example.presentation.components.toComposeTextAlign
+import com.example.presentation.responsive.ResponsiveLayoutMetrics
 import com.example.presentation.state.EditorUiState
 import com.example.presentation.state.ReadingNavigationMode
 import com.example.presentation.state.ReadingThemePreset
@@ -226,7 +229,6 @@ fun ReadingModeView(
     val pages = uiState.pages.ifEmpty {
         listOf(DocumentPage(1, 1, uiState.document.blocks))
     }
-    val pagerState = rememberPagerState(pageCount = { pages.size })
 
     Column(
         modifier = modifier
@@ -306,13 +308,21 @@ fun ReadingModeView(
 
         HorizontalDivider(thickness = 1.dp, color = inkColor.copy(alpha = 0.12f))
 
-        // Main Read-Only Document Area (Paged or Continuous)
-        Box(
+        // Main Read-Only Document Area (Adaptive 2-Page Tablet Landscape Spread, Single Paged, or Continuous)
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
+            val metrics = ResponsiveLayoutMetrics.compute(maxWidth.value, maxHeight.value)
+            val useTwoPageSpread = metrics.useReadingTwoPageSpread && pages.size >= 2
+
             if (uiState.readingNavMode == ReadingNavigationMode.PAGED) {
+                val spreads = remember(pages, useTwoPageSpread) {
+                    if (useTwoPageSpread) pages.chunked(2) else pages.map { listOf(it) }
+                }
+                val pagerState = rememberPagerState(pageCount = { spreads.size.coerceAtLeast(1) })
+
                 Column(modifier = Modifier.fillMaxSize()) {
                     HorizontalPager(
                         state = pagerState,
@@ -322,47 +332,103 @@ fun ReadingModeView(
                             .testTag("reading_mode_pager"),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         pageSpacing = 14.dp
-                    ) { pageIdx ->
-                        val page = pages[pageIdx]
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.TopCenter
-                        ) {
-                            Surface(
-                                color = paperBg,
-                                shape = RoundedCornerShape(8.dp),
+                    ) { spreadIdx ->
+                        val spreadPages = spreads[spreadIdx]
+                        if (useTwoPageSpread) {
+                            Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = 640.dp)
-                                    .shadow(4.dp, RoundedCornerShape(8.dp))
+                                    .fillMaxSize()
+                                    .testTag("reading_two_page_spread"),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.Top
                             ) {
-                                Column(
+                                spreadPages.forEach { page ->
+                                    Surface(
+                                        color = paperBg,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .widthIn(max = 560.dp)
+                                            .shadow(4.dp, RoundedCornerShape(8.dp))
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(horizontal = 24.dp, vertical = 22.dp)
+                                        ) {
+                                            ReadOnlyBlocksList(
+                                                blocks = page.blocks,
+                                                textScale = uiState.readingTextScale,
+                                                inkColor = inkColor,
+                                                accentColor = accentColor,
+                                                isNight = isNight,
+                                                listNumberMap = listNumberMap
+                                            )
+                                            Spacer(modifier = Modifier.height(16.dp))
+                                            Text(
+                                                text = "Página ${page.pageNumber} de ${page.totalPages}",
+                                                color = mutedInk,
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.align(Alignment.End)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (spreadPages.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        } else {
+                            val page = spreadPages.first()
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.TopCenter
+                            ) {
+                                Surface(
+                                    color = paperBg,
+                                    shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(horizontal = 24.dp, vertical = 24.dp)
+                                        .widthIn(max = metrics.readingMaxPageWidthDp)
+                                        .shadow(4.dp, RoundedCornerShape(8.dp))
                                 ) {
-                                    ReadOnlyBlocksList(
-                                        blocks = page.blocks,
-                                        textScale = uiState.readingTextScale,
-                                        inkColor = inkColor,
-                                        accentColor = accentColor,
-                                        isNight = isNight,
-                                        listNumberMap = listNumberMap
-                                    )
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                    Text(
-                                        text = "Página ${page.pageNumber} de ${page.totalPages}",
-                                        color = mutedInk,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.align(Alignment.End)
-                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(horizontal = 24.dp, vertical = 24.dp)
+                                    ) {
+                                        ReadOnlyBlocksList(
+                                            blocks = page.blocks,
+                                            textScale = uiState.readingTextScale,
+                                            inkColor = inkColor,
+                                            accentColor = accentColor,
+                                            isNight = isNight,
+                                            listNumberMap = listNumberMap
+                                        )
+                                        Spacer(modifier = Modifier.height(16.dp))
+                                        Text(
+                                            text = "Página ${page.pageNumber} de ${page.totalPages}",
+                                            color = mutedInk,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.align(Alignment.End)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
                     // Page stepper bar
+                    val currentSpread = spreads.getOrNull(pagerState.currentPage).orEmpty()
+                    val pageCounterLabel = if (currentSpread.size == 2) {
+                        "Páginas ${currentSpread.first().pageNumber}-${currentSpread.last().pageNumber} de ${pages.size}"
+                    } else {
+                        val pageNum = currentSpread.firstOrNull()?.pageNumber ?: 1
+                        "Página $pageNum de ${pages.size}"
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -386,7 +452,7 @@ fun ReadingModeView(
                             )
                         }
                         Text(
-                            text = "Página ${pagerState.currentPage + 1} de ${pages.size}",
+                            text = pageCounterLabel,
                             color = inkColor,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
@@ -395,22 +461,22 @@ fun ReadingModeView(
                         IconButton(
                             onClick = {
                                 scope.launch {
-                                    pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(pages.lastIndex))
+                                    pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(spreads.lastIndex))
                                 }
                             },
-                            enabled = pagerState.currentPage < pages.lastIndex,
+                            enabled = pagerState.currentPage < spreads.lastIndex,
                             modifier = Modifier.testTag("reading_next_page")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = stringResource(R.string.cd_next_page),
-                                tint = if (pagerState.currentPage < pages.lastIndex) inkColor else mutedInk.copy(alpha = 0.4f)
+                                tint = if (pagerState.currentPage < spreads.lastIndex) inkColor else mutedInk.copy(alpha = 0.4f)
                             )
                         }
                     }
                 }
             } else {
-                // Continuous vertical reading flow
+                // Continuous vertical reading flow with adaptive max measure on landscape tablets
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -424,7 +490,7 @@ fun ReadingModeView(
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .widthIn(max = 640.dp)
+                                .widthIn(max = metrics.readingMaxPageWidthDp)
                                 .shadow(3.dp, RoundedCornerShape(10.dp))
                         ) {
                             Column(

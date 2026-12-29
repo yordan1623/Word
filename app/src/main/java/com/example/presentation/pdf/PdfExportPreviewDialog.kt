@@ -50,6 +50,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -57,6 +58,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +84,7 @@ import com.example.data.pdf.PdfMarginOption
 import com.example.domain.model.DocumentModel
 import com.example.domain.model.PageOrientation
 import com.example.domain.model.PageSizePreset
+import com.example.presentation.responsive.ResponsiveLayoutMetrics
 import com.example.ui.theme.RibbonBorder
 import com.example.ui.theme.RibbonSurface
 import com.example.ui.theme.WordBlueOnPrimary
@@ -100,7 +104,35 @@ fun PdfExportPreviewDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var options by remember(document.id) {
+    val pdfOptionsSaver = remember {
+        listSaver<PdfExportOptions, Any>(
+            save = { opt ->
+                listOf(
+                    opt.marginOption.name,
+                    opt.showHeader,
+                    opt.headerText,
+                    opt.showFooter,
+                    opt.footerText,
+                    opt.showPageNumbers,
+                    opt.includePageBackground
+                )
+            },
+            restore = { saved ->
+                PdfExportOptions(
+                    marginOption = runCatching { PdfMarginOption.valueOf(saved[0] as String) }
+                        .getOrDefault(PdfMarginOption.NORMAL),
+                    showHeader = saved[1] as Boolean,
+                    headerText = saved[2] as String,
+                    showFooter = saved[3] as Boolean,
+                    footerText = saved[4] as String,
+                    showPageNumbers = saved[5] as Boolean,
+                    includePageBackground = saved[6] as Boolean
+                )
+            }
+        )
+    }
+
+    var options by rememberSaveable(document.id, stateSaver = pdfOptionsSaver) {
         mutableStateOf(
             PdfExportOptions(
                 headerText = document.title.removeSuffix(".docx"),
@@ -226,19 +258,20 @@ fun PdfExportPreviewDialog(
                     }
                 }
 
-                // Adaptive Body: Side-by-side on wide tablets/foldables, vertical stack on phones
+                // Adaptive Body: Side-by-side on tablets & landscape viewports, vertical stack on compact portrait
                 BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    val isWide = maxWidth >= 660.dp
-                    if (isWide) {
+                    val metrics = ResponsiveLayoutMetrics.compute(maxWidth.value, maxHeight.value)
+                    if (metrics.useSideBySidePdfPreview) {
                         Row(modifier = Modifier.fillMaxSize()) {
                             PdfPreviewViewport(
                                 bitmaps = previewBitmaps,
                                 isGenerating = isGenerating,
                                 errorText = errorText,
                                 modifier = Modifier
-                                    .weight(1.25f)
+                                    .weight(if (metrics.isTabletLandscape) 1.35f else 1.2f)
                                     .fillMaxHeight()
                             )
+                            VerticalDivider(thickness = 1.dp, color = RibbonBorder)
                             PdfOptionsPanel(
                                 activePageSize = document.pageSetup.pageSize,
                                 activeOrientation = document.pageSetup.orientation,

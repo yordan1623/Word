@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.model.DocumentSummary
@@ -75,6 +76,7 @@ fun StartSidebarPanel(
     onOpenDocument: (String) -> Unit,
     onOpenFullExplorer: () -> Unit,
     onReturnToEditor: () -> Unit,
+    expandedWidthDp: Dp = 248.dp,
     modifier: Modifier = Modifier
 ) {
     val sidebarBrush = Brush.verticalGradient(
@@ -84,6 +86,7 @@ fun StartSidebarPanel(
     if (isExpandedLayout) {
         ExpandedDesktopSidebar(
             brush = sidebarBrush,
+            widthDp = expandedWidthDp,
             activeSection = activeSection,
             recentDocuments = recentDocuments,
             hasActiveDocument = hasActiveDocument,
@@ -109,6 +112,7 @@ fun StartSidebarPanel(
 @Composable
 private fun ExpandedDesktopSidebar(
     brush: Brush,
+    widthDp: Dp,
     activeSection: StartNavSection,
     recentDocuments: List<DocumentSummary>,
     hasActiveDocument: Boolean,
@@ -122,7 +126,7 @@ private fun ExpandedDesktopSidebar(
 
     Column(
         modifier = modifier
-            .width(248.dp)
+            .width(widthDp)
             .fillMaxHeight()
             .background(brush)
             .statusBarsPadding()

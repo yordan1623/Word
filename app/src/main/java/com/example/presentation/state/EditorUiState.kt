@@ -53,6 +53,7 @@ enum class SaveStatus {
 data class ActiveSelection(
     val blockId: String? = null,
     val cellId: String? = null,
+    val rangeEndCellId: String? = null,
     val startOffset: Int = 0,
     val endOffset: Int = 0
 )
@@ -72,6 +73,11 @@ sealed interface EditorDialog {
     data object TemplateSelector : EditorDialog
 }
 
+enum class TabletSidePanelTab(val labelEs: String) {
+    OUTLINE("Esquema"),
+    FILES("Archivos")
+}
+
 data class EditorUiState(
     val isLoading: Boolean = true,
     val currentScreen: AppScreen = AppScreen.START_HOME,
@@ -83,6 +89,8 @@ data class EditorUiState(
     val currentRevisions: List<DocumentRevisionSummary> = emptyList(),
     val activeTab: RibbonTab = RibbonTab.HOME,
     val isRibbonExpanded: Boolean = true,
+    val isTabletSidePanelVisible: Boolean = true,
+    val tabletSidePanelTab: TabletSidePanelTab = TabletSidePanelTab.OUTLINE,
     val viewMode: ViewLayoutMode = ViewLayoutMode.PRINT_LAYOUT,
     val workspaceMode: EditorWorkspaceMode = EditorWorkspaceMode.STANDARD,
     val isDarkMode: Boolean = false,

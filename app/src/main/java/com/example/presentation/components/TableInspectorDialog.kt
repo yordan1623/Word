@@ -64,6 +64,7 @@ fun TableBordersAndShadingDialog(
     table: TableBlock,
     selectedCellBgArgb: Long?,
     hasSelectedCell: Boolean,
+    selectedCellCount: Int = 1,
     onApply: (borders: TableBorders, padding: TableCellPadding, cellShadingArgb: Long?, updateCellShading: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -214,9 +215,15 @@ fun TableBordersAndShadingDialog(
                     }
                 }
 
-                // 5. Active Cell Shading
+                // 5. Active Cell or Range Shading
                 if (hasSelectedCell) {
-                    InspectorSectionLabel("Sombreado de celda activa")
+                    InspectorSectionLabel(
+                        if (selectedCellCount > 1) {
+                            "Sombreado de rango seleccionado ($selectedCellCount celdas)"
+                        } else {
+                            "Sombreado de celda activa"
+                        }
+                    )
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)

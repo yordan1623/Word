@@ -38,6 +38,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,6 +95,7 @@ import com.example.presentation.input.DocumentCursorScrollController
 import com.example.presentation.input.EditorGestureContainer
 import com.example.presentation.input.paragraphQuickGestures
 import com.example.presentation.input.rememberDocumentCursorScrollController
+import com.example.presentation.responsive.ResponsiveLayoutMetrics
 import com.example.presentation.state.ActiveSelection
 import com.example.presentation.state.EditorUiState
 import com.example.ui.theme.DocumentFonts
@@ -219,11 +221,19 @@ fun DocumentCanvas(
             .fillMaxSize()
             .background(palette.workspaceCanvas)
     ) {
+        val canvasMetrics = ResponsiveLayoutMetrics.compute(maxWidth.value, maxHeight.value)
         val showRulersNow = setup.showRulers && !forceHideRulers
         val verticalRulerWidth = if (showRulersNow) 26.dp else 0.dp
         val horizontalRulerHeight = if (showRulersNow) 30.dp else 0.dp
         val viewportWidth = (maxWidth - verticalRulerWidth).coerceAtLeast(200.dp)
         val viewportHeight = (maxHeight - horizontalRulerHeight).coerceAtLeast(240.dp)
+
+        // When rotating between Portrait and Landscape, keep the active cursor comfortably visible
+        LaunchedEffect(canvasMetrics.isLandscapeViewport, maxWidth, maxHeight) {
+            if (activeCursorController.activeCursor != null) {
+                activeCursorController.scrollToActiveCursor()
+            }
+        }
 
         val referenceWidthMm = if (setup.orientation == PageOrientation.LANDSCAPE) {
             com.example.domain.model.PageSizePreset.A4.heightMm
@@ -231,8 +241,8 @@ fun DocumentCanvas(
             com.example.domain.model.PageSizePreset.A4.widthMm
         }
         val maxReferenceWidth = when (setup.orientation) {
-            PageOrientation.PORTRAIT -> (viewportWidth - 20.dp).coerceAtMost(560.dp)
-            PageOrientation.LANDSCAPE -> (viewportWidth - 16.dp).coerceAtMost(740.dp)
+            PageOrientation.PORTRAIT -> (viewportWidth - 20.dp).coerceAtMost(canvasMetrics.maxPortraitPageWidthDp)
+            PageOrientation.LANDSCAPE -> (viewportWidth - 16.dp).coerceAtMost(canvasMetrics.maxLandscapePageWidthDp)
         }
         val physicalWidthScale = (setup.pageSize.effectiveWidthMm(setup.orientation) / referenceWidthMm)
             .coerceIn(0.74f, 1.06f)
@@ -724,6 +734,9 @@ private fun DocumentPageSheet(
                                 zoomScale = zoomScale,
                                 isTableSelected = activeSelection.blockId == block.id,
                                 selectedCellId = activeSelection.cellId,
+                                selectedRangeEndCellId = if (activeSelection.blockId == block.id) {
+                                    activeSelection.rangeEndCellId
+                                } else null,
                                 callbacks = callbacks.tableCallbacks
                             )
                             runningYDp += (block.rows.size * 34f) + 28f
@@ -878,8 +891,16 @@ private fun ParagraphBlockEditor(
     var textFieldCoords by remember(paragraph.id) { mutableStateOf<LayoutCoordinates?>(null) }
     var isFocused by remember(paragraph.id) { mutableStateOf(false) }
     var pendingScrollCause by remember(paragraph.id) { mutableStateOf<CursorChangeCause?>(null) }
-    var textFieldValue by remember(paragraph.id) {
-        mutableStateOf(TextFieldValue(text = plainText, selection = TextRange(plainText.length)))
+    var textFieldValue by rememberSaveable(paragraph.id, stateSaver = TextFieldValue.Saver) {
+        val initialSel = if (isSelectedBlock && programmaticSelectionRange != null) {
+            TextRange(
+                programmaticSelectionRange.start.coerceIn(0, plainText.length),
+                programmaticSelectionRange.end.coerceIn(0, plainText.length)
+            )
+        } else {
+            TextRange(plainText.length)
+        }
+        mutableStateOf(TextFieldValue(text = plainText, selection = initialSel))
     }
 
     // Keep TextFieldValue synced when external domain actions (Undo, Redo, Replace, Case, Paste, Merge) mutate plainText
