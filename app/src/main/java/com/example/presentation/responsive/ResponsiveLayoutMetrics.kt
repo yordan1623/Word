@@ -26,6 +26,7 @@ data class ResponsiveLayoutMetrics(
     val widthTier: WindowWidthTier,
     val isLandscapeViewport: Boolean,
     val isShortHeightLandscape: Boolean,
+    val isPhoneLandscape: Boolean,
     val isTabletPortrait: Boolean,
     val isTabletLandscape: Boolean,
     val startSidebarWidthDp: Dp,
@@ -35,6 +36,7 @@ data class ResponsiveLayoutMetrics(
     val showEditorSidePanelCapable: Boolean,
     val editorSidePanelWidthDp: Dp,
     val useCompactRibbonChrome: Boolean,
+    val useSingleRowCompactRibbon: Boolean,
     val useWideRibbonLayout: Boolean,
     val maxPortraitPageWidthDp: Dp,
     val maxLandscapePageWidthDp: Dp,
@@ -56,15 +58,18 @@ data class ResponsiveLayoutMetrics(
 
             val isLandscape = safeW > safeH
             val isShortLandscape = isLandscape && safeH < 480f
+            val isPhoneLandscape = isShortLandscape
             val isTabletPortrait = !isLandscape && safeW >= 600f
             val isTabletLandscape = isLandscape && safeW >= 840f && safeH >= 480f
 
-            val useExpandedStartSidebar = safeW >= 600f
-            val startSidebarWidth = when {
+            // Keep compact rail on short smartphone landscape so document cards & templates maximize width
+            val useExpandedStartSidebar = safeW >= 600f && safeH >= 480f
+            val startSidebarWidth = if (!useExpandedStartSidebar) {
+                72.dp
+            } else when {
                 safeW >= 1024f -> 288.dp
                 safeW >= 840f -> 264.dp
-                safeW >= 600f -> 236.dp
-                else -> 72.dp
+                else -> 236.dp
             }
 
             // Show templates & recent files side-by-side on wide tablet landscape start screens
@@ -73,6 +78,8 @@ data class ResponsiveLayoutMetrics(
             val startTemplateColumns = when {
                 showTwoPaneStartDashboard && safeW >= 1200f -> 4
                 showTwoPaneStartDashboard -> 3
+                isPhoneLandscape && safeW >= 840f -> 4
+                isPhoneLandscape -> 3
                 safeW >= 900f -> 4
                 safeW >= 600f -> 3
                 else -> 2
@@ -103,6 +110,7 @@ data class ResponsiveLayoutMetrics(
                 widthTier = tier,
                 isLandscapeViewport = isLandscape,
                 isShortHeightLandscape = isShortLandscape,
+                isPhoneLandscape = isPhoneLandscape,
                 isTabletPortrait = isTabletPortrait,
                 isTabletLandscape = isTabletLandscape,
                 startSidebarWidthDp = startSidebarWidth,
@@ -112,14 +120,16 @@ data class ResponsiveLayoutMetrics(
                 showEditorSidePanelCapable = showEditorSidePanelCapable,
                 editorSidePanelWidthDp = editorSidePanelWidth,
                 useCompactRibbonChrome = isShortLandscape,
-                useWideRibbonLayout = tier == WindowWidthTier.EXPANDED,
+                useSingleRowCompactRibbon = isPhoneLandscape,
+                useWideRibbonLayout = tier == WindowWidthTier.EXPANDED && !isPhoneLandscape,
                 maxPortraitPageWidthDp = maxPortraitPageWidth,
                 maxLandscapePageWidthDp = maxLandscapePageWidth,
                 useSideBySidePdfPreview = safeW >= 600f || isLandscape,
                 useSideBySideTemplateDialog = safeW >= 680f,
-                useReadingTwoPageSpread = safeW >= 840f && isLandscape,
+                useReadingTwoPageSpread = safeW >= 840f && isLandscape && !isPhoneLandscape,
                 readingMaxPageWidthDp = if (isTabletLandscape) 720.dp else 640.dp
             )
         }
     }
+
 }

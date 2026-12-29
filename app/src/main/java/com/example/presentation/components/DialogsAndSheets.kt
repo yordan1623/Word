@@ -5,15 +5,21 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -121,76 +127,145 @@ fun FindReplaceBar(
             tonalElevation = 3.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                val useSingleRow = maxWidth >= 560.dp
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = if (useSingleRow) 4.dp else 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (useSingleRow) 4.dp else 6.dp)
                 ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        placeholder = { Text("Buscar en el documento...", fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .focusRequester(findFocusRequester)
-                            .onFocusChanged {
-                                isFindFocused = it.isFocused
-                                onFocusStateChanged(isFindFocused || isReplaceFocused)
+                    if (useSingleRow) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = onSearchQueryChange,
+                                placeholder = { Text("Buscar...", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(findFocusRequester)
+                                    .onFocusChanged {
+                                        isFindFocused = it.isFocused
+                                        onFocusStateChanged(isFindFocused || isReplaceFocused)
+                                    }
+                                    .testTag("find_input")
+                            )
+                            Text(
+                                text = "$matchCount",
+                                color = if (matchCount > 0) palette.ribbonAccentText else palette.ribbonIconMuted,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                            OutlinedTextField(
+                                value = replaceQuery,
+                                onValueChange = onReplaceQueryChange,
+                                placeholder = { Text("Reemplazar...", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(replaceFocusRequester)
+                                    .onFocusChanged {
+                                        isReplaceFocused = it.isFocused
+                                        onFocusStateChanged(isFindFocused || isReplaceFocused)
+                                    }
+                                    .testTag("replace_input")
+                            )
+                            Button(
+                                onClick = onReplaceAll,
+                                enabled = searchQuery.isNotBlank() && matchCount > 0,
+                                colors = ButtonDefaults.buttonColors(containerColor = WordBluePrimary),
+                                modifier = Modifier.testTag("replace_all_button")
+                            ) {
+                                Text("Reemplazar", fontSize = 12.sp, color = Color.White)
                             }
-                            .testTag("find_input")
-                    )
-                    Text(
-                        text = "$matchCount",
-                        color = if (matchCount > 0) palette.ribbonAccentText else palette.ribbonIconMuted,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp
-                    )
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.testTag("close_find_bar")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = stringResource(R.string.cd_close),
-                            tint = palette.ribbonIconDefault,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedTextField(
-                        value = replaceQuery,
-                        onValueChange = onReplaceQueryChange,
-                        placeholder = { Text("Reemplazar por...", fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .focusRequester(replaceFocusRequester)
-                            .onFocusChanged {
-                                isReplaceFocused = it.isFocused
-                                onFocusStateChanged(isFindFocused || isReplaceFocused)
+                            IconButton(
+                                onClick = onClose,
+                                modifier = Modifier.testTag("close_find_bar")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.cd_close),
+                                    tint = palette.ribbonIconDefault,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
-                            .testTag("replace_input")
-                    )
-                    Button(
-                        onClick = onReplaceAll,
-                        enabled = searchQuery.isNotBlank() && matchCount > 0,
-                        colors = ButtonDefaults.buttonColors(containerColor = WordBluePrimary),
-                        modifier = Modifier.testTag("replace_all_button")
-                    ) {
-                        Text("Reemplazar", fontSize = 12.sp, color = Color.White)
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = onSearchQueryChange,
+                                placeholder = { Text("Buscar en el documento...", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(findFocusRequester)
+                                    .onFocusChanged {
+                                        isFindFocused = it.isFocused
+                                        onFocusStateChanged(isFindFocused || isReplaceFocused)
+                                    }
+                                    .testTag("find_input")
+                            )
+                            Text(
+                                text = "$matchCount",
+                                color = if (matchCount > 0) palette.ribbonAccentText else palette.ribbonIconMuted,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                            IconButton(
+                                onClick = onClose,
+                                modifier = Modifier.testTag("close_find_bar")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.cd_close),
+                                    tint = palette.ribbonIconDefault,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = replaceQuery,
+                                onValueChange = onReplaceQueryChange,
+                                placeholder = { Text("Reemplazar por...", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(replaceFocusRequester)
+                                    .onFocusChanged {
+                                        isReplaceFocused = it.isFocused
+                                        onFocusStateChanged(isFindFocused || isReplaceFocused)
+                                    }
+                                    .testTag("replace_input")
+                            )
+                            Button(
+                                onClick = onReplaceAll,
+                                enabled = searchQuery.isNotBlank() && matchCount > 0,
+                                colors = ButtonDefaults.buttonColors(containerColor = WordBluePrimary),
+                                modifier = Modifier.testTag("replace_all_button")
+                            ) {
+                                Text("Reemplazar", fontSize = 12.sp, color = Color.White)
+                            }
+                        }
                     }
+                    HorizontalDivider(color = palette.ribbonBorder)
                 }
-                HorizontalDivider(color = palette.ribbonBorder)
             }
         }
     }

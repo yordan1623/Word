@@ -5,10 +5,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -55,6 +60,7 @@ fun WordStatusBar(
     onZoomOut: () -> Unit,
     onZoomIn: () -> Unit,
     onResetZoom: () -> Unit,
+    isCompactLandscape: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalWordPalette.current
@@ -69,7 +75,8 @@ fun WordStatusBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 4.dp),
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .padding(start = if (isCompactLandscape) 6.dp else 8.dp, end = if (isCompactLandscape) 2.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -123,24 +130,26 @@ fun WordStatusBar(
                         maxLines = 1
                     )
                 }
-                Text(text = "|", color = Color(0xFF5A5E68), fontSize = 11.sp)
-                Box(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable(onClick = onLanguageClick)
-                        .padding(horizontal = 3.dp, vertical = 4.dp)
-                        .testTag("status_language"),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Text(
-                        text = language,
-                        color = WorkspaceStatusText.copy(alpha = 0.85f),
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                if (!isCompactLandscape) {
+                    Text(text = "|", color = Color(0xFF5A5E68), fontSize = 11.sp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onLanguageClick)
+                            .padding(horizontal = 3.dp, vertical = 4.dp)
+                            .testTag("status_language"),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Text(
+                            text = language,
+                            color = WorkspaceStatusText.copy(alpha = 0.85f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 

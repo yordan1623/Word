@@ -1,9 +1,12 @@
 package com.example.presentation.viewmodel
 
 import androidx.compose.ui.text.TextRange
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.CreationExtras
 import com.example.data.media.ImportedImageAsset
 import com.example.domain.command.CommandSource
 import com.example.domain.command.EditorCommand
@@ -72,7 +75,8 @@ import java.util.UUID
 class EditorViewModel(
     private val repository: DocumentRepository,
     initialDarkMode: Boolean = false,
-    private val onPersistDarkMode: (Boolean) -> Unit = {}
+    private val onPersistDarkMode: (Boolean) -> Unit = {},
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle()
 ) : ViewModel(), EditorCommandDispatcher {
 
     private val undoRedo = UndoRedoManager()
@@ -80,18 +84,72 @@ class EditorViewModel(
     private val librarySearchFlow = MutableStateFlow("")
     private val activeDocumentIdFlow = MutableStateFlow<String?>(null)
 
-    private val _uiState = MutableStateFlow(
-        EditorUiState(
-            isDarkMode = initialDarkMode,
-            readingTheme = if (initialDarkMode) ReadingThemePreset.NIGHT else ReadingThemePreset.PAPER
-        )
-    )
+    private val _uiState = MutableStateFlow(buildInitialUiState(initialDarkMode))
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
     init {
         observeLibrary()
         observeActiveRevisions()
+        observeStateForConfigSurvival()
         loadInitialDocument()
+    }
+
+    private fun buildInitialUiState(initialDarkMode: Boolean): EditorUiState {
+        val restoredScreen = savedStateHandle.get<String>(KEY_SCREEN)
+            ?.let { runCatching { AppScreen.valueOf(it) }.getOrNull() }
+            ?: AppScreen.START_HOME
+        val restoredWorkspaceMode = savedStateHandle.get<String>(KEY_WORKSPACE_MODE)
+            ?.let { runCatching { EditorWorkspaceMode.valueOf(it) }.getOrNull() }
+            ?: EditorWorkspaceMode.STANDARD
+        val restoredViewMode = savedStateHandle.get<String>(KEY_VIEW_MODE)
+            ?.let { runCatching { ViewLayoutMode.valueOf(it) }.getOrNull() }
+            ?: ViewLayoutMode.PRINT_LAYOUT
+        val restoredZoom = (savedStateHandle.get<Int>(KEY_ZOOM_PERCENT) ?: 100).coerceIn(60, 200)
+        val restoredTab = savedStateHandle.get<String>(KEY_ACTIVE_TAB)
+            ?.let { runCatching { RibbonTab.valueOf(it) }.getOrNull() }
+            ?: RibbonTab.HOME
+        val restoredRibbonExpanded = savedStateHandle.get<Boolean>(KEY_RIBBON_EXPANDED) ?: true
+        val restoredSidePanelVisible = savedStateHandle.get<Boolean>(KEY_SIDE_PANEL_VISIBLE) ?: true
+        val restoredSidePanelTab = savedStateHandle.get<String>(KEY_SIDE_PANEL_TAB)
+            ?.let { runCatching { TabletSidePanelTab.valueOf(it) }.getOrNull() }
+            ?: TabletSidePanelTab.OUTLINE
+
+        return EditorUiState(
+            currentScreen = restoredScreen,
+            workspaceMode = restoredWorkspaceMode,
+            viewMode = restoredViewMode,
+            zoomPercent = restoredZoom,
+            activeTab = restoredTab,
+            isRibbonExpanded = restoredRibbonExpanded,
+            isTabletSidePanelVisible = restoredSidePanelVisible,
+            tabletSidePanelTab = restoredSidePanelTab,
+            isDarkMode = initialDarkMode,
+            readingTheme = if (initialDarkMode) ReadingThemePreset.NIGHT else ReadingThemePreset.PAPER
+        )
+    }
+
+    private fun observeStateForConfigSurvival() {
+        viewModelScope.launch {
+            _uiState.collect { state ->
+                if (!state.isLoading) {
+                    savedStateHandle[KEY_DOC_ID] = state.document.id
+                    savedStateHandle[KEY_SCREEN] = state.currentScreen.name
+                    savedStateHandle[KEY_WORKSPACE_MODE] = state.workspaceMode.name
+                    savedStateHandle[KEY_VIEW_MODE] = state.viewMode.name
+                    savedStateHandle[KEY_ZOOM_PERCENT] = state.zoomPercent
+                    savedStateHandle[KEY_ACTIVE_TAB] = state.activeTab.name
+                    savedStateHandle[KEY_RIBBON_EXPANDED] = state.isRibbonExpanded
+                    savedStateHandle[KEY_SIDE_PANEL_VISIBLE] = state.isTabletSidePanelVisible
+                    savedStateHandle[KEY_SIDE_PANEL_TAB] = state.tabletSidePanelTab.name
+                    savedStateHandle[KEY_CURRENT_PAGE] = state.currentPageNumber
+                    savedStateHandle[KEY_SEL_BLOCK_ID] = state.selection.blockId
+                    savedStateHandle[KEY_SEL_CELL_ID] = state.selection.cellId
+                    savedStateHandle[KEY_SEL_RANGE_END_CELL_ID] = state.selection.rangeEndCellId
+                    savedStateHandle[KEY_SEL_START] = state.selection.startOffset
+                    savedStateHandle[KEY_SEL_END] = state.selection.endOffset
+                }
+            }
+        }
     }
 
     private fun observeLibrary() {
@@ -117,39 +175,86 @@ class EditorViewModel(
 
     private fun loadInitialDocument() {
         viewModelScope.launch {
-            val doc = repository.ensureDefaultDocument()
-            applyLoadedDocument(doc)
+            val savedDocId = savedStateHandle.get<String>(KEY_DOC_ID)
+            val savedSelection = savedStateHandle.get<String>(KEY_SEL_BLOCK_ID)?.let { blockId ->
+                ActiveSelection(
+                    blockId = blockId,
+                    cellId = savedStateHandle.get<String>(KEY_SEL_CELL_ID),
+                    rangeEndCellId = savedStateHandle.get<String>(KEY_SEL_RANGE_END_CELL_ID),
+                    startOffset = savedStateHandle.get<Int>(KEY_SEL_START) ?: 0,
+                    endOffset = savedStateHandle.get<Int>(KEY_SEL_END) ?: 0
+                )
+            }
+            val savedPage = savedStateHandle.get<Int>(KEY_CURRENT_PAGE)
+
+            val doc = savedDocId?.let { repository.getDocumentById(it) }
+                ?: repository.ensureDefaultDocument()
+            applyLoadedDocument(
+                doc = doc,
+                restoredSelection = savedSelection?.takeIf { savedDocId == doc.id },
+                restoredPageNumber = savedPage?.takeIf { savedDocId == doc.id }
+            )
         }
     }
 
-    private fun applyLoadedDocument(doc: DocumentModel) {
+    private fun applyLoadedDocument(
+        doc: DocumentModel,
+        restoredSelection: ActiveSelection? = null,
+        restoredPageNumber: Int? = null
+    ) {
         undoRedo.clear()
         activeDocumentIdFlow.value = doc.id
         val firstParagraph = doc.blocks.filterIsInstance<ParagraphBlock>().firstOrNull()
         val viewMode = _uiState.value.viewMode
         val pages = PaginationEngine.paginate(doc, viewMode)
         val stats = DocumentAnalysisEngine.computeStats(doc, viewMode)
+
+        // Validate restored selection against loaded blocks so rotation/process-restoration preserves exact caret
+        val resolvedSelection = restoredSelection?.let { sel ->
+            val targetBlock = doc.blocks.firstOrNull { it.id == sel.blockId }
+            when (targetBlock) {
+                is ParagraphBlock -> {
+                    val maxLen = targetBlock.plainText.length
+                    sel.copy(
+                        cellId = null,
+                        rangeEndCellId = null,
+                        startOffset = sel.startOffset.coerceIn(0, maxLen),
+                        endOffset = sel.endOffset.coerceIn(0, maxLen)
+                    )
+                }
+                is TableBlock -> sel
+                is ImageBlock -> sel.copy(cellId = null, rangeEndCellId = null, startOffset = 0, endOffset = 0)
+                else -> null
+            }
+        } ?: ActiveSelection(
+            blockId = firstParagraph?.id,
+            startOffset = 0,
+            endOffset = 0
+        )
+
+        val activeParagraph = doc.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .firstOrNull { it.id == resolvedSelection.blockId }
+            ?: firstParagraph
+
         _uiState.update { state ->
             state.copy(
                 isLoading = false,
                 document = doc,
                 pages = pages,
                 stats = stats,
-                currentPageNumber = 1,
+                currentPageNumber = (restoredPageNumber ?: 1).coerceIn(1, pages.size.coerceAtLeast(1)),
                 saveStatus = SaveStatus.SAVED,
-                selection = ActiveSelection(
-                    blockId = firstParagraph?.id,
-                    startOffset = 0,
-                    endOffset = 0
-                ),
-                activeFormat = firstParagraph?.runs?.firstOrNull()?.format ?: TextStyleFormat(),
-                activeParagraphStyle = firstParagraph?.styleType ?: ParagraphStyleType.NORMAL,
-                activeAlignment = firstParagraph?.alignment ?: TextAlignment.LEFT,
-                activeLineSpacing = firstParagraph?.lineSpacing ?: 1.15f,
-                activeListType = firstParagraph?.listType ?: ListStyleType.NONE,
+                selection = resolvedSelection,
+                activeFormat = activeParagraph?.runs?.firstOrNull()?.format ?: TextStyleFormat(),
+                activeParagraphStyle = activeParagraph?.styleType ?: ParagraphStyleType.NORMAL,
+                activeAlignment = activeParagraph?.alignment ?: TextAlignment.LEFT,
+                activeLineSpacing = activeParagraph?.lineSpacing ?: 1.15f,
+                activeListType = activeParagraph?.listType ?: ListStyleType.NONE,
                 canUndo = false,
                 canRedo = false,
-                activeDialog = EditorDialog.None
+                activeDialog = EditorDialog.None,
+                selectionCommandEpoch = if (restoredSelection != null) state.selectionCommandEpoch + 1L else state.selectionCommandEpoch
             )
         }
     }
@@ -712,6 +817,23 @@ class EditorViewModel(
             repository.saveDocument(_uiState.value.document)
             _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) }
             postToast("Guardado localmente")
+        }
+    }
+
+    /**
+     * Silently flushes any pending edits to local Room storage when the activity pauses
+     * or undergoes lifecycle transitions so no keystroke is ever lost on mobile devices.
+     */
+    fun flushPendingSave() {
+        val state = _uiState.value
+        if (state.isLoading || state.saveStatus == SaveStatus.SAVED) return
+        autosaveJob?.cancel()
+        val snapshot = state.document
+        viewModelScope.launch {
+            repository.saveDocument(snapshot)
+            _uiState.update { current ->
+                if (current.document.id == snapshot.id) current.copy(saveStatus = SaveStatus.SAVED) else current
+            }
         }
     }
 
@@ -2149,6 +2271,16 @@ class EditorViewModel(
         private val onPersistDarkMode: (Boolean) -> Unit = {}
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
+            return EditorViewModel(
+                repository = repository,
+                initialDarkMode = initialDarkMode,
+                onPersistDarkMode = onPersistDarkMode,
+                savedStateHandle = extras.createSavedStateHandle()
+            ) as T
+        }
+
+        @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return EditorViewModel(
                 repository = repository,
@@ -2156,5 +2288,23 @@ class EditorViewModel(
                 onPersistDarkMode = onPersistDarkMode
             ) as T
         }
+    }
+
+    companion object {
+        private const val KEY_DOC_ID = "state_doc_id"
+        private const val KEY_SCREEN = "state_screen"
+        private const val KEY_WORKSPACE_MODE = "state_workspace_mode"
+        private const val KEY_VIEW_MODE = "state_view_mode"
+        private const val KEY_ZOOM_PERCENT = "state_zoom_percent"
+        private const val KEY_ACTIVE_TAB = "state_active_tab"
+        private const val KEY_RIBBON_EXPANDED = "state_ribbon_expanded"
+        private const val KEY_SIDE_PANEL_VISIBLE = "state_side_panel_visible"
+        private const val KEY_SIDE_PANEL_TAB = "state_side_panel_tab"
+        private const val KEY_CURRENT_PAGE = "state_current_page"
+        private const val KEY_SEL_BLOCK_ID = "state_sel_block_id"
+        private const val KEY_SEL_CELL_ID = "state_sel_cell_id"
+        private const val KEY_SEL_RANGE_END_CELL_ID = "state_sel_range_end_cell_id"
+        private const val KEY_SEL_START = "state_sel_start"
+        private const val KEY_SEL_END = "state_sel_end"
     }
 }

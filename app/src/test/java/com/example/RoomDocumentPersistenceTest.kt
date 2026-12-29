@@ -198,4 +198,71 @@ class RoomDocumentPersistenceTest {
         assertEquals(16f, restoredImg.wrapMarginDp, 0.01f)
         assertEquals(0.35f, restoredImg.opacity, 0.001f)
     }
+
+    @Test
+    fun editorViewModelPreservesDocumentCursorZoomAndSettingsAcrossStateRestoration() {
+        val sharedHandle = androidx.lifecycle.SavedStateHandle()
+        val firstVm = com.example.presentation.viewmodel.EditorViewModel(
+            repository = repository,
+            savedStateHandle = sharedHandle
+        )
+
+        // Wait for initial seeded document load
+        awaitCondition { !firstVm.uiState.value.isLoading }
+
+        val initialPara = firstVm.uiState.value.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .first()
+        val editedText = "Texto editado antes de rotar el teléfono a horizontal"
+
+        firstVm.returnToEditor()
+        firstVm.onParagraphTextChanged(
+            initialPara.id,
+            editedText,
+            androidx.compose.ui.text.TextRange(editedText.length)
+        )
+        firstVm.onParagraphSelectionChanged(initialPara.id, androidx.compose.ui.text.TextRange(6, 13))
+        firstVm.setZoomPercent(135)
+        firstVm.setPageSize(com.example.domain.model.PageSizePreset.LETTER)
+        firstVm.setOrientation(PageOrientation.LANDSCAPE)
+        firstVm.flushPendingSave()
+
+        // Wait for Room persistence and SavedStateHandle sync
+        awaitCondition {
+            firstVm.uiState.value.saveStatus == com.example.presentation.state.SaveStatus.SAVED &&
+                sharedHandle.get<Int>("state_zoom_percent") == 135 &&
+                sharedHandle.get<Int>("state_sel_end") == 13
+        }
+
+        // Simulate full ViewModel recreation with the same SavedStateHandle & local Room storage
+        val restoredVm = com.example.presentation.viewmodel.EditorViewModel(
+            repository = repository,
+            savedStateHandle = sharedHandle
+        )
+        awaitCondition { !restoredVm.uiState.value.isLoading }
+
+        val restored = restoredVm.uiState.value
+        val restoredPara = restored.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .first { it.id == initialPara.id }
+
+        assertEquals(com.example.presentation.state.AppScreen.EDITOR, restored.currentScreen)
+        assertEquals(135, restored.zoomPercent)
+        assertEquals(com.example.domain.model.PageSizePreset.LETTER, restored.document.pageSetup.pageSize)
+        assertEquals(PageOrientation.LANDSCAPE, restored.document.pageSetup.orientation)
+        assertEquals(editedText, restoredPara.plainText)
+        assertEquals(initialPara.id, restored.selection.blockId)
+        assertEquals(6, restored.selection.startOffset)
+        assertEquals(13, restored.selection.endOffset)
+    }
+
+    private fun awaitCondition(timeoutMs: Long = 3000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            if (predicate()) return
+            Thread.sleep(25L)
+        }
+        assertTrue("Condition did not become true within ${timeoutMs}ms", predicate())
+    }
 }

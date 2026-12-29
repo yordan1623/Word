@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -39,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.media.DocumentImageStorage
@@ -350,6 +353,7 @@ fun EditorScreen(
                                     .background(palette.workspaceCanvas)
                             ) {
                                 val metrics = ResponsiveLayoutMetrics.compute(maxWidth.value, maxHeight.value)
+                                val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
                                 EditorKeyboardShortcutScope(
                                     enabled = isShortcutScopeEnabled,
@@ -399,7 +403,7 @@ fun EditorScreen(
                                                 WordRibbonBar(
                                                     uiState = uiState,
                                                     actions = ribbonActions,
-                                                    isCompactLandscape = metrics.useCompactRibbonChrome,
+                                                    isCompactLandscape = metrics.useSingleRowCompactRibbon,
                                                     isWideTablet = metrics.useWideRibbonLayout
                                                 )
 
@@ -470,7 +474,7 @@ fun EditorScreen(
                                                     DocumentCanvas(
                                                         uiState = uiState,
                                                         callbacks = canvasCallbacks,
-                                                        forceHideRulers = isFocusMode,
+                                                        forceHideRulers = isFocusMode || (metrics.isPhoneLandscape && isImeVisible),
                                                         cursorController = cursorScrollController
                                                     )
                                                 }
@@ -520,7 +524,7 @@ fun EditorScreen(
                                         }
 
                                         AnimatedVisibility(
-                                            visible = !isFocusMode,
+                                            visible = !isFocusMode && !(metrics.isPhoneLandscape && isImeVisible),
                                             enter = expandVertically(tween(200)) + fadeIn(tween(180)),
                                             exit = shrinkVertically(tween(200)) + fadeOut(tween(150))
                                         ) {
@@ -543,7 +547,8 @@ fun EditorScreen(
                                                 onSearchClick = viewModel::toggleSearchBar,
                                                 onZoomOut = { viewModel.stepZoom(-10) },
                                                 onZoomIn = { viewModel.stepZoom(10) },
-                                                onResetZoom = { viewModel.setZoomPercent(100) }
+                                                onResetZoom = { viewModel.setZoomPercent(100) },
+                                                isCompactLandscape = metrics.isPhoneLandscape
                                             )
                                         }
                                     }

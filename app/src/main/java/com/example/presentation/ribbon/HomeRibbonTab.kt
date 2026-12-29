@@ -74,7 +74,8 @@ import com.example.ui.theme.RibbonBorder
 @Composable
 fun HomeRibbonTab(
     uiState: EditorUiState,
-    actions: RibbonActions
+    actions: RibbonActions,
+    isCompactLandscape: Boolean = false
 ) {
     val fmt = uiState.activeFormat
     var showSizeMenu by remember { mutableStateOf(false) }
@@ -106,6 +107,230 @@ fun HomeRibbonTab(
         0xFF80D8FFL to "Cian",
         0xFFFFCDD2L to "Rosa suave"
     )
+
+    if (isCompactLandscape) {
+        val palette = LocalWordPalette.current
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 8.dp, end = 36.dp, top = 2.dp, bottom = 2.dp)
+                .testTag("compact_landscape_home_ribbon"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            FontFamilyPickerControl(
+                selectedFontFamily = fmt.fontFamily,
+                onSelectFontFamily = actions.onSelectFontFamily
+            )
+
+            Box {
+                RibbonDropdownField(
+                    text = "${fmt.fontSizePt.toInt()}pt",
+                    widthDp = 50,
+                    testTag = "ribbon_font_size",
+                    onClick = { showSizeMenu = true }
+                )
+                DropdownMenu(expanded = showSizeMenu, onDismissRequest = { showSizeMenu = false }) {
+                    fontSizes.forEach { pt ->
+                        DropdownMenuItem(
+                            text = { Text("${pt.toInt()} pt") },
+                            onClick = {
+                                showSizeMenu = false
+                                actions.onSelectFontSize(pt)
+                            }
+                        )
+                    }
+                }
+            }
+
+            RibbonIconToggle(
+                icon = Icons.Filled.FormatBold,
+                active = fmt.isBold,
+                contentDesc = stringResource(R.string.cd_bold),
+                testTag = "ribbon_bold",
+                onClick = actions.onToggleBold
+            )
+            RibbonIconToggle(
+                icon = Icons.Filled.FormatItalic,
+                active = fmt.isItalic,
+                contentDesc = stringResource(R.string.cd_italic),
+                testTag = "ribbon_italic",
+                onClick = actions.onToggleItalic
+            )
+            RibbonIconToggle(
+                icon = Icons.Filled.FormatUnderlined,
+                active = fmt.isUnderline,
+                contentDesc = stringResource(R.string.cd_underline),
+                testTag = "ribbon_underline",
+                onClick = actions.onToggleUnderline
+            )
+            RibbonIconToggle(
+                icon = Icons.Filled.FormatStrikethrough,
+                active = fmt.isStrikethrough,
+                contentDesc = stringResource(R.string.cd_strikethrough),
+                testTag = "ribbon_strike",
+                onClick = actions.onToggleStrikethrough
+            )
+
+            Box {
+                RibbonColorSwatchButton(
+                    label = "ab",
+                    indicatorColor = fmt.highlightColorArgb?.let { Color(it) } ?: AccentHighlightYellow,
+                    contentDesc = stringResource(R.string.cd_highlight_color),
+                    testTag = "ribbon_highlight",
+                    onClick = { showHighlightMenu = true }
+                )
+                DropdownMenu(expanded = showHighlightMenu, onDismissRequest = { showHighlightMenu = false }) {
+                    highlightColors.forEach { (argb, label) ->
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(argb?.let { Color(it) } ?: Color.White)
+                                            .border(1.dp, RibbonBorder, CircleShape)
+                                    )
+                                    Text(label)
+                                }
+                            },
+                            onClick = {
+                                showHighlightMenu = false
+                                actions.onSelectHighlight(argb)
+                            }
+                        )
+                    }
+                }
+            }
+
+            Box {
+                RibbonColorSwatchButton(
+                    label = "A",
+                    indicatorColor = if (fmt.textColorArgb == 0xFF1A1C20L) AccentFontRed else Color(fmt.textColorArgb),
+                    contentDesc = stringResource(R.string.cd_font_color),
+                    testTag = "ribbon_text_color",
+                    onClick = { showColorMenu = true }
+                )
+                DropdownMenu(expanded = showColorMenu, onDismissRequest = { showColorMenu = false }) {
+                    textColors.forEach { (argb, label) ->
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(argb))
+                                    )
+                                    Text(label)
+                                }
+                            },
+                            onClick = {
+                                showColorMenu = false
+                                actions.onSelectTextColor(argb)
+                            }
+                        )
+                    }
+                }
+            }
+
+            RibbonIconToggle(
+                icon = Icons.Filled.FormatClear,
+                active = false,
+                contentDesc = stringResource(R.string.cd_clear_format),
+                testTag = "ribbon_clear_format",
+                onClick = actions.onClearFormatting
+            )
+
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(22.dp)
+                    .background(palette.ribbonBorder)
+            )
+
+            RibbonIconToggle(
+                icon = Icons.AutoMirrored.Filled.FormatAlignLeft,
+                active = uiState.activeAlignment == TextAlignment.LEFT,
+                contentDesc = stringResource(R.string.cd_align_left),
+                testTag = "ribbon_align_left",
+                onClick = { actions.onSelectAlignment(TextAlignment.LEFT) }
+            )
+            RibbonIconToggle(
+                icon = Icons.Filled.FormatAlignCenter,
+                active = uiState.activeAlignment == TextAlignment.CENTER,
+                contentDesc = stringResource(R.string.cd_align_center),
+                testTag = "ribbon_align_center",
+                onClick = { actions.onSelectAlignment(TextAlignment.CENTER) }
+            )
+            RibbonIconToggle(
+                icon = Icons.AutoMirrored.Filled.FormatAlignRight,
+                active = uiState.activeAlignment == TextAlignment.RIGHT,
+                contentDesc = stringResource(R.string.cd_align_right),
+                testTag = "ribbon_align_right",
+                onClick = { actions.onSelectAlignment(TextAlignment.RIGHT) }
+            )
+            RibbonIconToggle(
+                icon = Icons.Filled.FormatAlignJustify,
+                active = uiState.activeAlignment == TextAlignment.JUSTIFY,
+                contentDesc = stringResource(R.string.cd_align_justify),
+                testTag = "ribbon_align_justify",
+                onClick = { actions.onSelectAlignment(TextAlignment.JUSTIFY) }
+            )
+
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(22.dp)
+                    .background(palette.ribbonBorder)
+            )
+
+            RibbonIconToggle(
+                icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+                active = uiState.activeListType == ListStyleType.BULLET,
+                contentDesc = stringResource(R.string.cd_bullet_list),
+                testTag = "ribbon_bullet_list",
+                onClick = { actions.onToggleList(ListStyleType.BULLET) }
+            )
+            RibbonIconToggle(
+                icon = Icons.Filled.FormatListNumbered,
+                active = uiState.activeListType == ListStyleType.NUMBERED,
+                contentDesc = stringResource(R.string.cd_numbered_list),
+                testTag = "ribbon_numbered_list",
+                onClick = { actions.onToggleList(ListStyleType.NUMBERED) }
+            )
+            RibbonIconToggle(
+                icon = Icons.AutoMirrored.Filled.FormatIndentDecrease,
+                active = false,
+                contentDesc = "Disminuir sangría",
+                testTag = "ribbon_indent_dec",
+                onClick = { actions.onChangeIndent(-1) }
+            )
+            RibbonIconToggle(
+                icon = Icons.AutoMirrored.Filled.FormatIndentIncrease,
+                active = false,
+                contentDesc = "Aumentar sangría",
+                testTag = "ribbon_indent_inc",
+                onClick = { actions.onChangeIndent(1) }
+            )
+            RibbonIconToggle(
+                icon = if (uiState.isDictating) Icons.Filled.MicOff else Icons.Filled.Mic,
+                active = uiState.isDictating,
+                contentDesc = if (uiState.isDictating) "Detener dictado" else "Dictar por voz",
+                testTag = "ribbon_dictate_button",
+                onClick = actions.onToggleVoiceDictation
+            )
+        }
+        return
+    }
 
     Row(
         modifier = Modifier

@@ -7,18 +7,25 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddCircleOutline
@@ -131,6 +138,7 @@ private fun ExpandedDesktopSidebar(
             .background(brush)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
             .padding(vertical = 12.dp)
     ) {
         // User & App Identity Header
@@ -349,12 +357,14 @@ private fun CompactMobileRail(
 ) {
     Column(
         modifier = modifier
-            .width(72.dp)
             .fillMaxHeight()
             .background(brush)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(vertical = 12.dp),
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
+            .width(72.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Brand / User Avatar Emblem
@@ -373,7 +383,7 @@ private fun CompactMobileRail(
             )
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
 
         if (hasActiveDocument) {
             CompactRailItem(
@@ -384,7 +394,7 @@ private fun CompactMobileRail(
                 onClick = onReturnToEditor
             )
             HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                 color = Color.White.copy(alpha = 0.18f)
             )
         }
@@ -400,7 +410,7 @@ private fun CompactMobileRail(
             Spacer(Modifier.height(4.dp))
         }
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(12.dp))
 
         CompactRailItem(
             icon = Icons.Filled.Storage,
