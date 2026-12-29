@@ -5,6 +5,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
@@ -70,6 +71,7 @@ class RichRunVisualTransformation(
                         fontSize = effectiveSize.sp,
                         fontWeight = if (fmt.isBold) FontWeight.Bold else FontWeight.Normal,
                         fontStyle = if (fmt.isItalic) FontStyle.Italic else FontStyle.Normal,
+                        fontSynthesis = FontSynthesis.All,
                         fontFamily = DocumentFonts.resolve(fmt.fontFamily),
                         letterSpacing = (fmt.letterSpacingSp * zoomScale).sp,
                         textDecoration = decoration,

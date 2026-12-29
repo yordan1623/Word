@@ -76,6 +76,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
@@ -761,6 +762,7 @@ private fun ReadOnlyParagraph(
                         fontSize = (fmt.fontSizePt * textScale * scriptScale).sp,
                         fontWeight = if (fmt.isBold) FontWeight.Bold else FontWeight.Normal,
                         fontStyle = if (fmt.isItalic) FontStyle.Italic else FontStyle.Normal,
+                        fontSynthesis = FontSynthesis.All,
                         textDecoration = if (decorations.isEmpty()) TextDecoration.None else TextDecoration.combine(decorations),
                         color = resolvedColor,
                         background = fmt.highlightColorArgb?.let {

@@ -11,6 +11,8 @@ import com.example.domain.model.DocumentModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.FileInputStream
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 enum class ExportDocumentFormat(
@@ -31,7 +33,8 @@ sealed interface FolderSaveResult {
     data class Success(
         val fileName: String,
         val folderDisplayName: String,
-        val documentUriString: String
+        val documentUriString: String,
+        val backupFileName: String? = null
     ) : FolderSaveResult
 
     data class NeedsFolderSelection(val reason: String) : FolderSaveResult
@@ -129,6 +132,20 @@ class StorageFolderService(
             val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
 
             val existingChildUri = findExistingFileInFolder(treeUri, treeDocId, finalFileName)
+            var createdBackupName: String? = null
+
+            // Mandatory non-destructive safeguard: if saving a .docx over an existing file,
+            // preserve an intact byte-for-byte backup copy in the same folder first.
+            if (existingChildUri != null && format == ExportDocumentFormat.DOCX) {
+                createdBackupName = createSiblingBackupCopy(
+                    resolver = resolver,
+                    parentDocUri = parentDocUri,
+                    sourceUri = existingChildUri,
+                    originalFileName = finalFileName,
+                    mimeType = format.mimeType
+                )
+            }
+
             val targetDocUri = existingChildUri
                 ?: DocumentsContract.createDocument(
                     resolver,
@@ -168,7 +185,8 @@ class StorageFolderService(
             FolderSaveResult.Success(
                 fileName = finalFileName,
                 folderDisplayName = folder.displayName,
-                documentUriString = targetDocUri.toString()
+                documentUriString = targetDocUri.toString(),
+                backupFileName = createdBackupName
             )
         } catch (_: SecurityException) {
             FolderSaveResult.NeedsFolderSelection(
@@ -275,6 +293,37 @@ class StorageFolderService(
         return queriedName?.takeIf { it.isNotBlank() }
             ?: treeUri.lastPathSegment?.substringAfterLast(':')?.takeIf { it.isNotBlank() }
             ?: "Carpeta local"
+    }
+
+    private fun createSiblingBackupCopy(
+        resolver: android.content.ContentResolver,
+        parentDocUri: Uri,
+        sourceUri: Uri,
+        originalFileName: String,
+        mimeType: String
+    ): String? {
+        return runCatching {
+            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
+            val base = originalFileName
+                .removeSuffixIgnoringCase(".docx")
+                .trim()
+                .ifBlank { "Documento" }
+            val backupName = "${base}_respaldo_${timestamp}.docx"
+            val backupUri = DocumentsContract.createDocument(
+                resolver,
+                parentDocUri,
+                mimeType,
+                backupName
+            ) ?: return@runCatching null
+
+            resolver.openInputStream(sourceUri)?.use { input ->
+                resolver.openOutputStream(backupUri)?.use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                }
+            }
+            backupName
+        }.getOrNull()
     }
 
     fun normalizeFileName(rawName: String, format: ExportDocumentFormat): String {

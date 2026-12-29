@@ -275,6 +275,8 @@ class EditorViewModel(
                 canUndo = false,
                 canRedo = false,
                 activeDialog = EditorDialog.None,
+                importedSourceFileName = if (state.document.id == doc.id) state.importedSourceFileName else null,
+                originalDocxBackupPath = if (state.document.id == doc.id) state.originalDocxBackupPath else null,
                 selectionCommandEpoch = if (restoredSelection != null) state.selectionCommandEpoch + 1L else state.selectionCommandEpoch
             )
         }
@@ -955,25 +957,25 @@ class EditorViewModel(
             }
             repository.saveDocument(importedDoc)
             applyLoadedDocument(importedDoc)
+            val backupDisplayName = result.originalBackupPath?.substringAfterLast('/')
             _uiState.update { state ->
                 state.copy(
                     currentScreen = AppScreen.EDITOR,
                     isBusyFileOperation = false,
-                    activeDialog = if (result.warnings.isNotEmpty()) {
-                        EditorDialog.ImportWarningNotice(
-                            documentTitle = importedDoc.title,
-                            warnings = result.warnings
-                        )
-                    } else {
-                        EditorDialog.None
-                    }
+                    importedSourceFileName = result.originalFileName ?: importedDoc.title,
+                    originalDocxBackupPath = result.originalBackupPath,
+                    activeDialog = EditorDialog.ImportWarningNotice(
+                        documentTitle = importedDoc.title,
+                        warnings = result.warnings,
+                        backupFileName = backupDisplayName
+                    )
                 )
             }
             postToast(
                 if (result.warnings.isNotEmpty()) {
-                    "Importado con avisos: ${importedDoc.title}"
+                    "Importado con avisos (copia original respaldada)"
                 } else {
-                    "Documento importado: ${importedDoc.title}"
+                    "Importado: ${importedDoc.title} (respaldo original creado)"
                 }
             )
         }
@@ -1037,7 +1039,13 @@ class EditorViewModel(
                             activeDialog = EditorDialog.None
                         )
                     }
-                    postToast("Guardado: ${result.fileName} en ${result.folderDisplayName}")
+                    postToast(
+                        if (result.backupFileName != null) {
+                            "Guardado: ${result.fileName} (original respaldado como ${result.backupFileName})"
+                        } else {
+                            "Guardado: ${result.fileName} en ${result.folderDisplayName}"
+                        }
+                    )
                 }
                 is FolderSaveResult.NeedsFolderSelection -> {
                     _uiState.update { state ->
@@ -1164,11 +1172,18 @@ class EditorViewModel(
             .filterIsInstance<ParagraphBlock>()
             .firstOrNull { it.id == blockId }
         val isDeletion = previousParagraph != null && newText.length < previousParagraph.plainText.length
+        val clampedStart = selection.start.coerceIn(0, newText.length)
+        val clampedEnd = selection.end.coerceIn(0, newText.length)
 
         mutateDocument { doc ->
             doc.copy(blocks = doc.blocks.map { blk ->
                 if (blk is ParagraphBlock && blk.id == blockId) {
-                    val updated = FormattingEngine.updateParagraphText(blk, newText, activeFormat)
+                    val updated = FormattingEngine.updateParagraphText(
+                        paragraph = blk,
+                        newText = newText,
+                        activeTypingFormat = activeFormat,
+                        newCursorOffset = clampedEnd
+                    )
                     if (newText.isEmpty()) {
                         updated.copy(runs = listOf(TextRun("", activeFormat)))
                     } else {
@@ -1182,9 +1197,6 @@ class EditorViewModel(
         val updatedParagraph = _uiState.value.document.blocks
             .filterIsInstance<ParagraphBlock>()
             .firstOrNull { it.id == blockId }
-
-        val clampedStart = selection.start.coerceIn(0, newText.length)
-        val clampedEnd = selection.end.coerceIn(0, newText.length)
 
         // When deleting (e.g. Backspace across a bold/normal boundary), immediately resync B/I/U
         // to the run now under the caret; when typing, keep the active typing format synced.
@@ -1235,8 +1247,19 @@ class EditorViewModel(
             return
         }
 
-        hasPendingTypingFormat = false
-        val (first, second) = FormattingEngine.splitParagraph(paragraph, offset)
+        val currentTypingFormat = _uiState.value.activeFormat
+        val (first, second) = FormattingEngine.splitParagraph(
+            paragraph = paragraph,
+            cursorOffset = offset,
+            activeTypingFormat = currentTypingFormat
+        )
+        val keepTypingFormat = paragraph.styleType == second.styleType
+        val nextFormat = if (keepTypingFormat) {
+            currentTypingFormat
+        } else {
+            second.runs.firstOrNull()?.format ?: currentTypingFormat
+        }
+        hasPendingTypingFormat = keepTypingFormat
         mutateDocument { doc ->
             val mutable = doc.blocks.toMutableList()
             mutable[idx] = first
@@ -1246,7 +1269,7 @@ class EditorViewModel(
         _uiState.update {
             it.copy(
                 selection = ActiveSelection(blockId = second.id, startOffset = 0, endOffset = 0),
-                activeFormat = second.runs.firstOrNull()?.format ?: TextStyleFormat(),
+                activeFormat = nextFormat,
                 activeParagraphStyle = second.styleType,
                 activeListType = second.listType,
                 selectionCommandEpoch = it.selectionCommandEpoch + 1

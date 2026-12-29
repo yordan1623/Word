@@ -745,6 +745,8 @@ fun EditorScreen(
             initialDocumentTitle = uiState.document.title,
             savedFolder = uiState.savedFolderInfo,
             isSaving = uiState.isBusyFileOperation,
+            isImportedDocx = uiState.importedSourceFileName != null,
+            originalBackupFileName = uiState.originalDocxBackupPath?.substringAfterLast('/'),
             onChangeFolder = {
                 pendingSaveAfterFolderPick = null
                 launchFolderPicker()
@@ -764,6 +766,7 @@ fun EditorScreen(
         is EditorDialog.ImportWarningNotice -> DocxImportNoticeDialog(
             documentTitle = dialog.documentTitle,
             warnings = dialog.warnings,
+            backupFileName = dialog.backupFileName,
             onDismiss = viewModel::dismissDialog
         )
     }

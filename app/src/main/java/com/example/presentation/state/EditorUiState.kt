@@ -76,7 +76,8 @@ sealed interface EditorDialog {
     data object SaveDocumentAs : EditorDialog
     data class ImportWarningNotice(
         val documentTitle: String,
-        val warnings: List<String>
+        val warnings: List<String>,
+        val backupFileName: String? = null
     ) : EditorDialog
 }
 
@@ -95,6 +96,8 @@ data class EditorUiState(
     val savedDocuments: List<DocumentSummary> = emptyList(),
     val autosaveDrafts: List<AutosaveDraftEntry> = emptyList(),
     val savedFolderInfo: SavedFolderInfo? = null,
+    val importedSourceFileName: String? = null,
+    val originalDocxBackupPath: String? = null,
     val librarySearchQuery: String = "",
     val currentRevisions: List<DocumentRevisionSummary> = emptyList(),
     val activeTab: RibbonTab = RibbonTab.HOME,

@@ -37,27 +37,37 @@ object FormattingEngine {
     }
 
     /**
-     * Updates a paragraph's plain text while preserving existing inline runs via prefix/suffix diffing.
+     * Updates a paragraph's plain text while preserving existing inline runs via cursor-anchored
+     * prefix/suffix diffing so newly typed characters always inherit [activeTypingFormat] at the
+     * exact insertion point (even when typing duplicate characters adjacent to existing text).
      */
     fun updateParagraphText(
         paragraph: ParagraphBlock,
         newText: String,
-        activeTypingFormat: TextStyleFormat
+        activeTypingFormat: TextStyleFormat,
+        newCursorOffset: Int? = null
     ): ParagraphBlock {
         val oldText = paragraph.plainText
         if (oldText == newText) return paragraph
         if (newText.isEmpty()) {
-            val baseFormat = paragraph.runs.firstOrNull()?.format ?: activeTypingFormat
-            return paragraph.copy(runs = listOf(TextRun("", baseFormat)))
+            return paragraph.copy(runs = listOf(TextRun("", activeTypingFormat)))
         }
         if (oldText.isEmpty()) {
             return paragraph.copy(runs = listOf(TextRun(newText, activeTypingFormat)))
         }
 
-        // Longest common prefix
-        var prefixLen = 0
         val minLen = min(oldText.length, newText.length)
-        while (prefixLen < minLen && oldText[prefixLen] == newText[prefixLen]) {
+        val insertedDelta = (newText.length - oldText.length).coerceAtLeast(0)
+        // Anchor prefix upper-bound to the pre-insertion caret position when inserting text
+        val prefixLimit = if (newCursorOffset != null && insertedDelta > 0) {
+            (newCursorOffset - insertedDelta).coerceIn(0, minLen)
+        } else {
+            minLen
+        }
+
+        // Longest common prefix up to cursor anchor
+        var prefixLen = 0
+        while (prefixLen < prefixLimit && oldText[prefixLen] == newText[prefixLen]) {
             prefixLen++
         }
 
@@ -311,11 +321,12 @@ object FormattingEngine {
 
     fun splitParagraph(
         paragraph: ParagraphBlock,
-        cursorOffset: Int
+        cursorOffset: Int,
+        activeTypingFormat: TextStyleFormat? = null
     ): Pair<ParagraphBlock, ParagraphBlock> {
         val plain = paragraph.plainText
         val safeOffset = cursorOffset.coerceIn(0, plain.length)
-        val fallbackFormat = extractFormatAt(paragraph, safeOffset)
+        val fallbackFormat = activeTypingFormat ?: extractFormatAt(paragraph, safeOffset)
 
         val firstRuns = normalizeRuns(sliceRuns(paragraph.runs, 0, safeOffset), fallbackFormat)
         val secondRuns = normalizeRuns(sliceRuns(paragraph.runs, safeOffset, plain.length), fallbackFormat)
@@ -330,7 +341,12 @@ object FormattingEngine {
         }
 
         val secondFormattedRuns = if (secondRuns.size == 1 && secondRuns.first().text.isEmpty() && nextStyle == ParagraphStyleType.NORMAL) {
-            listOf(TextRun("", stylePresetFormat(ParagraphStyleType.NORMAL)))
+            val emptyNextFmt = if (paragraph.styleType == ParagraphStyleType.NORMAL && activeTypingFormat != null) {
+                activeTypingFormat
+            } else {
+                stylePresetFormat(ParagraphStyleType.NORMAL)
+            }
+            listOf(TextRun("", emptyNextFmt))
         } else {
             secondRuns
         }

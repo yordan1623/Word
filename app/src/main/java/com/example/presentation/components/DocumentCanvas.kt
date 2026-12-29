@@ -67,6 +67,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextIndent
@@ -1139,6 +1141,9 @@ private fun ParagraphBlockEditor(
                 fontFamily = resolvedFontFamily,
                 fontSize = baseFontPt.sp,
                 lineHeight = baseLineHeight,
+                fontWeight = if (plainText.isEmpty() && primaryRunFormat?.isBold == true) FontWeight.Bold else FontWeight.Normal,
+                fontStyle = if (plainText.isEmpty() && primaryRunFormat?.isItalic == true) FontStyle.Italic else FontStyle.Normal,
+                fontSynthesis = FontSynthesis.All,
                 color = adaptInkColorForNightCanvas(
                     primaryRunFormat?.textColorArgb ?: 0xFF1A1C20L,
                     palette.isDark

@@ -19,7 +19,9 @@ import com.example.domain.model.PageSizePreset
 import com.example.domain.model.ParagraphBlock
 import com.example.domain.model.ParagraphStyleType
 import com.example.domain.model.TableBlock
+import com.example.domain.model.TableBorderLineType
 import com.example.domain.model.TableBorderStyle
+import com.example.domain.model.TableBorders
 import com.example.domain.model.TableCellModel
 import com.example.domain.model.TableCellPadding
 import com.example.domain.model.TableRowModel
@@ -37,6 +39,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -47,12 +51,15 @@ import kotlin.math.roundToInt
 
 /**
  * Result of importing an external OOXML (.docx) file.
- * Always fails gracefully without crashing and reports any skipped advanced elements as [warnings].
+ * Always fails gracefully without crashing, preserves an intact byte-for-byte backup
+ * of the original file, and reports any skipped or sensitive advanced elements as [warnings].
  */
 data class DocxImportResult(
     val document: DocumentModel?,
     val warnings: List<String> = emptyList(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val originalBackupPath: String? = null,
+    val originalFileName: String? = null
 ) {
     val isSuccess: Boolean get() = document != null && errorMessage == null
 }
@@ -108,6 +115,9 @@ class DocxService(private val context: Context) {
                 val ext = when (rawExt) {
                     "png" -> "png"
                     "webp" -> "webp"
+                    "gif" -> "gif"
+                    "bmp" -> "bmp"
+                    "jpeg" -> "jpeg"
                     else -> "jpg"
                 }
                 val relId = "rId${nextRelId++}"
@@ -166,11 +176,20 @@ class DocxService(private val context: Context) {
         if ("png" in usedExts) {
             sb.append("""<Default Extension="png" ContentType="image/png"/>""")
         }
-        if ("jpg" in usedExts || "jpeg" in usedExts) {
+        if ("jpg" in usedExts) {
             sb.append("""<Default Extension="jpg" ContentType="image/jpeg"/>""")
+        }
+        if ("jpeg" in usedExts) {
+            sb.append("""<Default Extension="jpeg" ContentType="image/jpeg"/>""")
         }
         if ("webp" in usedExts) {
             sb.append("""<Default Extension="webp" ContentType="image/webp"/>""")
+        }
+        if ("gif" in usedExts) {
+            sb.append("""<Default Extension="gif" ContentType="image/gif"/>""")
+        }
+        if ("bmp" in usedExts) {
+            sb.append("""<Default Extension="bmp" ContentType="image/bmp"/>""")
         }
         sb.append("""<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>""")
         sb.append("""<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>""")
@@ -299,7 +318,14 @@ class DocxService(private val context: Context) {
         val lineVal = (paragraph.lineSpacing * 240f).roundToInt().coerceIn(200, 720)
         sb.append("""<w:spacing w:before="$beforeTwips" w:after="$afterTwips" w:line="$lineVal" w:lineRule="auto"/>""")
 
-        val leftTwips = ((paragraph.indentLevel * 18f + paragraph.leftIndentDp) * TWIPS_PER_PT).roundToInt().coerceAtLeast(0)
+        // For list items, Word applies level indentation via numbering.xml (<w:numPr>),
+        // so only emit extra manual leftIndentDp to avoid doubling indentation on round-trip.
+        val effectiveLeftDp = if (paragraph.listType != ListStyleType.NONE) {
+            paragraph.leftIndentDp
+        } else {
+            paragraph.indentLevel * 18f + paragraph.leftIndentDp
+        }
+        val leftTwips = (effectiveLeftDp * TWIPS_PER_PT).roundToInt().coerceAtLeast(0)
         val rightTwips = (paragraph.rightIndentDp * TWIPS_PER_PT).roundToInt().coerceAtLeast(0)
         val firstLineTwips = (paragraph.firstLineIndentDp * TWIPS_PER_PT).roundToInt()
         if (leftTwips > 0 || rightTwips > 0 || firstLineTwips != 0) {
@@ -400,13 +426,21 @@ class DocxService(private val context: Context) {
             while (cIdx < row.cells.size && cIdx < colCount) {
                 val cell = row.cells[cIdx]
                 if (cell.isMergedContinuation) {
-                    // Check if this is a vertical continuation (merged into an anchor in an earlier row)
-                    val isVerticalContinuation = isVerticalMergeContinuation(table, rIdx, cIdx, cell.mergedIntoCellId)
-                    if (isVerticalContinuation) {
-                        val width = colTwips.getOrElse(cIdx) { 1500 }
-                        sb.append("""<w:tc><w:tcPr><w:tcW w:w="$width" w:type="dxa"/><w:vMerge/></w:tcPr><w:p/></w:tc>""")
+                    // Emit matching <w:vMerge/> (with anchor's gridSpan if 2D merged) when vertically merged
+                    val verticalAnchor = findVerticalMergeAnchor(table, rIdx, cIdx, cell.mergedIntoCellId)
+                    if (verticalAnchor != null) {
+                        val anchorSpan = verticalAnchor.colSpan.coerceIn(1, colCount - cIdx)
+                        val width = (cIdx until (cIdx + anchorSpan)).sumOf { colTwips.getOrElse(it) { 1500 } }
+                        sb.append("<w:tc><w:tcPr>")
+                        sb.append("""<w:tcW w:w="$width" w:type="dxa"/>""")
+                        if (anchorSpan > 1) {
+                            sb.append("""<w:gridSpan w:val="$anchorSpan"/>""")
+                        }
+                        sb.append("<w:vMerge/></w:tcPr><w:p/></w:tc>")
+                        cIdx += anchorSpan
+                    } else {
+                        cIdx++
                     }
-                    cIdx++
                     continue
                 }
                 val spanCols = cell.colSpan.coerceIn(1, colCount - cIdx)
@@ -434,15 +468,19 @@ class DocxService(private val context: Context) {
                 }
                 val halfPt = (cell.fontSizePt * 2f).roundToInt().coerceIn(14, 72)
                 val colorHex = argbToHex(cell.textColorArgb)
-                sb.append("""<w:p><w:pPr><w:jc w:val="$jc"/></w:pPr>""")
-                if (cell.text.isNotEmpty()) {
-                    sb.append("<w:r><w:rPr>")
-                    if (cell.isBold || row.isHeaderRow) sb.append("<w:b/>")
-                    if (cell.isItalic) sb.append("<w:i/>")
-                    sb.append("""<w:color w:val="$colorHex"/><w:sz w:val="$halfPt"/><w:szCs w:val="$halfPt"/>""")
-                    sb.append("""</w:rPr><w:t xml:space="preserve">${escapeXml(cell.text)}</w:t></w:r>""")
+                val cellLines = cell.text.split('\n')
+                cellLines.forEach { line ->
+                    sb.append("""<w:p><w:pPr><w:jc w:val="$jc"/></w:pPr>""")
+                    if (line.isNotEmpty()) {
+                        sb.append("<w:r><w:rPr>")
+                        if (cell.isBold || row.isHeaderRow) sb.append("<w:b/>")
+                        if (cell.isItalic) sb.append("<w:i/>")
+                        sb.append("""<w:color w:val="$colorHex"/><w:sz w:val="$halfPt"/><w:szCs w:val="$halfPt"/>""")
+                        sb.append("""</w:rPr><w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r>""")
+                    }
+                    sb.append("</w:p>")
                 }
-                sb.append("</w:p></w:tc>")
+                sb.append("</w:tc>")
                 cIdx += spanCols
             }
             sb.append("</w:tr>")
@@ -451,18 +489,18 @@ class DocxService(private val context: Context) {
         sb.append("</w:tbl>")
     }
 
-    private fun isVerticalMergeContinuation(
+    private fun findVerticalMergeAnchor(
         table: TableBlock,
         rowIndex: Int,
         colIndex: Int,
         anchorCellId: String?
-    ): Boolean {
-        if (anchorCellId == null || rowIndex <= 0) return false
+    ): TableCellModel? {
+        if (anchorCellId == null || rowIndex <= 0) return null
         for (r in 0 until rowIndex) {
             val above = table.rows.getOrNull(r)?.cells?.getOrNull(colIndex)
-            if (above?.id == anchorCellId) return true
+            if (above?.id == anchorCellId) return above
         }
-        return false
+        return null
     }
 
     private fun appendImageParagraphXml(
@@ -543,9 +581,48 @@ class DocxService(private val context: Context) {
                 document = null,
                 errorMessage = "No se pudo abrir el archivo seleccionado. Verifica que exista y tenga permisos de lectura."
             )
-        stream.use { input ->
-            importFromInputStream(input, displayTitle)
+        val rawBytes = runCatching {
+            stream.use { input -> input.readBytes() }
+        }.getOrElse {
+            return@withContext DocxImportResult(
+                document = null,
+                errorMessage = "No se pudo leer el archivo seleccionado."
+            )
         }
+        // Mandatory original backup: store an intact byte-for-byte copy before parsing or editing
+        val backupFile = createOriginalBackup(rawBytes, displayTitle)
+        val result = importFromInputStream(ByteArrayInputStream(rawBytes), displayTitle)
+        result.copy(
+            originalBackupPath = backupFile?.absolutePath,
+            originalFileName = displayTitle
+        )
+    }
+
+    /**
+     * Persists a byte-for-byte intact copy of an opened `.docx` file inside internal backup storage
+     * so the user's original document is never lost even if subsequent edits/exports simplify complex Word features.
+     */
+    fun createOriginalBackup(rawBytes: ByteArray, originalFileName: String): File? {
+        if (rawBytes.isEmpty()) return null
+        return runCatching {
+            val backupDir = File(context.filesDir, "docx_backups").apply { mkdirs() }
+            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
+            val safeBase = originalFileName
+                .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                .removeSuffix(".docx")
+                .removeSuffix(".DOCX")
+                .trim()
+                .ifBlank { "Documento" }
+            val dest = File(backupDir, "${safeBase}_original_${timestamp}.docx")
+            FileOutputStream(dest).use { out ->
+                out.write(rawBytes)
+                out.flush()
+            }
+            // Keep backup storage clean (retain the 25 most recent intact originals)
+            val existing = backupDir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
+            existing.drop(25).forEach { runCatching { it.delete() } }
+            dest
+        }.getOrNull()
     }
 
     suspend fun importFromInputStream(
@@ -588,6 +665,24 @@ class DocxService(private val context: Context) {
                     errorMessage = "El archivo no es un documento .docx válido (falta word/document.xml)."
                 )
 
+            // Detect complex OOXML parts at archive level for clear preventive warnings
+            val entryKeys = zipEntries.keys
+            if (entryKeys.any { it.startsWith("word/charts/", ignoreCase = true) }) {
+                warnings.add("Se detectaron gráficos de Word; no se editan en esta vista y podrían perderse al exportar.")
+            }
+            if (entryKeys.any { it.startsWith("word/diagrams/", ignoreCase = true) }) {
+                warnings.add("Se detectaron diagramas SmartArt; podrían no conservarse al re-exportar.")
+            }
+            if (entryKeys.any { it.equals("word/footnotes.xml", ignoreCase = true) || it.equals("word/endnotes.xml", ignoreCase = true) }) {
+                warnings.add("Se detectaron notas al pie o notas al final; podrían omitirse al guardar una nueva copia.")
+            }
+            if (entryKeys.any { it.equals("word/comments.xml", ignoreCase = true) }) {
+                warnings.add("Se detectaron comentarios de revisión; no se incluyen al exportar.")
+            }
+            if (entryKeys.any { it.startsWith("word/embeddings/", ignoreCase = true) || it.equals("word/vbaProject.bin", ignoreCase = true) }) {
+                warnings.add("Se detectaron objetos incrustados o macros; se omitieron por seguridad.")
+            }
+
             val relsMap = zipEntries["word/_rels/document.xml.rels"]
                 ?.let { parseRelationshipsXml(it) }
                 .orEmpty()
@@ -602,9 +697,17 @@ class DocxService(private val context: Context) {
             val extractedMediaPaths = mutableMapOf<String, String>()
             val imagesDir = File(context.filesDir, "document_images").apply { mkdirs() }
             relsMap.forEach { (relId, target) ->
-                val cleanTarget = target.trimStart('/')
-                val zipMediaKey = if (cleanTarget.startsWith("word/")) cleanTarget else "word/$cleanTarget"
+                val cleanTarget = target
+                    .replace('\\', '/')
+                    .trimStart('/')
+                    .removePrefix("../")
+                val zipMediaKey = if (cleanTarget.startsWith("word/", ignoreCase = true)) {
+                    cleanTarget
+                } else {
+                    "word/$cleanTarget"
+                }
                 val mediaBytes = zipEntries[zipMediaKey]
+                    ?: zipEntries.entries.firstOrNull { it.key.equals(zipMediaKey, ignoreCase = true) }?.value
                 if (mediaBytes != null && mediaBytes.isNotEmpty() && cleanTarget.contains("media/", ignoreCase = true)) {
                     val ext = cleanTarget.substringAfterLast('.', "png").lowercase(Locale.ROOT)
                     if (ext in setOf("png", "jpg", "jpeg", "webp", "bmp", "gif")) {
@@ -652,7 +755,8 @@ class DocxService(private val context: Context) {
             DocxImportResult(
                 document = doc,
                 warnings = warnings.distinct(),
-                errorMessage = null
+                errorMessage = null,
+                originalFileName = cleanTitle
             )
         } catch (ex: Exception) {
             DocxImportResult(
@@ -687,27 +791,34 @@ class DocxService(private val context: Context) {
         return result
     }
 
-    /** Maps `numId` -> [ListStyleType] (BULLET vs NUMBERED) via word/numbering.xml. */
-    private fun parseNumberingXml(bytes: ByteArray): Map<String, ListStyleType> {
-        val abstractFmt = mutableMapOf<String, ListStyleType>()
+    /** Maps `(numId, ilvl)` -> [ListStyleType] (BULLET vs NUMBERED) via word/numbering.xml. */
+    private fun parseNumberingXml(bytes: ByteArray): Map<Pair<String, Int>, ListStyleType> {
+        val abstractLevelFmt = mutableMapOf<Pair<String, Int>, ListStyleType>()
+        val abstractDefaultFmt = mutableMapOf<String, ListStyleType>()
         val numToAbstract = mutableMapOf<String, String>()
         runCatching {
             val parser = newPullParser(bytes)
             var currentAbstractId: String? = null
+            var currentIlvl = 0
             var currentNumId: String? = null
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
                 when (event) {
                     XmlPullParser.START_TAG -> when (localName(parser.name)) {
                         "abstractNum" -> currentAbstractId = getWordAttr(parser, "abstractNumId")
+                        "lvl" -> currentIlvl = getWordAttr(parser, "ilvl")?.toIntOrNull()?.coerceIn(0, 8) ?: 0
                         "numFmt" -> {
                             val fmtVal = getWordAttr(parser, "val").orEmpty().lowercase(Locale.ROOT)
                             val absId = currentAbstractId
-                            if (absId != null && !abstractFmt.containsKey(absId)) {
-                                abstractFmt[absId] = if (fmtVal == "bullet") {
+                            if (absId != null) {
+                                val resolved = if (fmtVal == "bullet" || fmtVal == "none") {
                                     ListStyleType.BULLET
                                 } else {
                                     ListStyleType.NUMBERED
+                                }
+                                abstractLevelFmt[absId to currentIlvl] = resolved
+                                if (!abstractDefaultFmt.containsKey(absId)) {
+                                    abstractDefaultFmt[absId] = resolved
                                 }
                             }
                         }
@@ -730,7 +841,10 @@ class DocxService(private val context: Context) {
         }
         return buildMap {
             numToAbstract.forEach { (numId, absId) ->
-                put(numId, abstractFmt[absId] ?: ListStyleType.BULLET)
+                val defaultFmt = abstractDefaultFmt[absId] ?: ListStyleType.BULLET
+                for (lvl in 0..8) {
+                    put(numId to lvl, abstractLevelFmt[absId to lvl] ?: defaultFmt)
+                }
             }
         }
     }
@@ -779,7 +893,7 @@ class DocxService(private val context: Context) {
 
     private fun parseDocumentXml(
         xmlBytes: ByteArray,
-        numberingMap: Map<String, ListStyleType>,
+        numberingMap: Map<Pair<String, Int>, ListStyleType>,
         styleDefaults: Map<String, TextStyleFormat>,
         extractedMediaPaths: Map<String, String>,
         warnings: MutableList<String>
@@ -829,7 +943,7 @@ class DocxService(private val context: Context) {
 
     private fun parseParagraphElement(
         parser: XmlPullParser,
-        numberingMap: Map<String, ListStyleType>,
+        numberingMap: Map<Pair<String, Int>, ListStyleType>,
         styleDefaults: Map<String, TextStyleFormat>,
         extractedMediaPaths: Map<String, String>,
         warnings: MutableList<String>
@@ -840,6 +954,7 @@ class DocxService(private val context: Context) {
         var styleId: String? = null
         var alignment = TextAlignment.LEFT
         var listType = ListStyleType.NONE
+        var parsedNumId: String? = null
         var indentLevel = 0
         var leftIndentDp = 0f
         var rightIndentDp = 0f
@@ -864,6 +979,11 @@ class DocxService(private val context: Context) {
         var drawingCyEmu = 0L
         var drawingWrapMode = ImageWrapMode.IN_LINE
         var drawingBehindDoc = false
+        var drawingWrapMarginDp = 12f
+        var drawingOffsetXFraction = 0.08f
+        var drawingOffsetYDp = 24f
+        var inPositionH = false
+        var inPositionV = false
 
         val startDepth = parser.depth
         var event = parser.next()
@@ -876,7 +996,10 @@ class DocxService(private val context: Context) {
                     val tag = localName(parser.name)
                     when (tag) {
                         "pPr" -> inPPr = true
-                        "numPr" -> if (inPPr) inNumPr = true
+                        "numPr" -> if (inPPr) {
+                            inNumPr = true
+                            parsedNumId = null
+                        }
                         "pStyle" -> if (inPPr) {
                             val raw = getWordAttr(parser, "val").orEmpty()
                             styleId = raw
@@ -896,7 +1019,7 @@ class DocxService(private val context: Context) {
                         "numId" -> if (inNumPr) {
                             val nId = getWordAttr(parser, "val")
                             if (nId != null && nId != "0") {
-                                listType = numberingMap[nId] ?: ListStyleType.BULLET
+                                parsedNumId = nId
                             }
                         }
                         "spacing" -> if (inPPr && !inRPr) {
@@ -1004,10 +1127,30 @@ class DocxService(private val context: Context) {
                             drawingCyEmu = 0L
                             drawingWrapMode = ImageWrapMode.IN_LINE
                             drawingBehindDoc = false
+                            drawingWrapMarginDp = 12f
+                            drawingOffsetXFraction = 0.08f
+                            drawingOffsetYDp = 24f
+                            inPositionH = false
+                            inPositionV = false
                         }
                         "anchor" -> if (inDrawing) {
                             drawingBehindDoc = parser.getAttributeValue(null, "behindDoc") == "1"
                             drawingWrapMode = if (drawingBehindDoc) ImageWrapMode.BEHIND else ImageWrapMode.IN_FRONT
+                            parser.getAttributeValue(null, "distT")?.toLongOrNull()?.let { dist ->
+                                drawingWrapMarginDp = (dist.toFloat() / EMUS_PER_DP.toFloat()).coerceIn(0f, 36f)
+                            }
+                        }
+                        "positionH" -> if (inDrawing) inPositionH = true
+                        "positionV" -> if (inDrawing) inPositionV = true
+                        "posOffset" -> if (inDrawing) {
+                            val rawOffset = runCatching { parser.nextText().trim().toLongOrNull() }.getOrNull()
+                            if (rawOffset != null) {
+                                if (inPositionH) {
+                                    drawingOffsetXFraction = (rawOffset.toFloat() / 3600000f).coerceIn(0f, 1f)
+                                } else if (inPositionV) {
+                                    drawingOffsetYDp = (rawOffset.toFloat() / EMUS_PER_DP.toFloat()).coerceIn(0f, 480f)
+                                }
+                            }
                         }
                         "inline" -> if (inDrawing) {
                             drawingWrapMode = ImageWrapMode.IN_LINE
@@ -1029,15 +1172,25 @@ class DocxService(private val context: Context) {
                                 }?.let { parser.getAttributeValue(it) }
                         }
                         "chart", "relIds", "oleObject", "oMath", "oMathPara", "footnoteReference", "endnoteReference", "txbxContent" -> {
-                            warnings.add("El documento contiene elementos avanzados de Word (gráficos, fórmulas, cuadros o notas) que se omitieron de forma segura.")
+                            warnings.add("El documento contiene elementos avanzados de Word (gráficos, ecuaciones, cuadros de texto o notas al pie) que podrían perderse o simplificarse al exportar.")
                         }
                     }
                 }
                 XmlPullParser.END_TAG -> {
                     when (localName(parser.name)) {
                         "pPr" -> inPPr = false
-                        "numPr" -> inNumPr = false
+                        "numPr" -> {
+                            val nId = parsedNumId
+                            if (nId != null) {
+                                listType = numberingMap[nId to indentLevel]
+                                    ?: numberingMap[nId to 0]
+                                    ?: ListStyleType.BULLET
+                            }
+                            inNumPr = false
+                        }
                         "rPr" -> inRPr = false
+                        "positionH" -> inPositionH = false
+                        "positionV" -> inPositionV = false
                         "drawing" -> {
                             val relId = drawingEmbedRelId
                             val localPath = relId?.let { extractedMediaPaths[it] }
@@ -1048,7 +1201,10 @@ class DocxService(private val context: Context) {
                                         cxEmu = drawingCxEmu,
                                         cyEmu = drawingCyEmu,
                                         wrapMode = drawingWrapMode,
-                                        alignment = alignment
+                                        alignment = alignment,
+                                        wrapMarginDp = drawingWrapMarginDp,
+                                        offsetXFraction = drawingOffsetXFraction,
+                                        offsetYDp = drawingOffsetYDp
                                     )
                                 )
                             }
@@ -1079,6 +1235,15 @@ class DocxService(private val context: Context) {
             val safeRuns = runs.ifEmpty {
                 listOf(TextRun("", defaultFormatForStyle(styleType, styleId, styleDefaults)))
             }
+            val isStandardWordListHanging = listType != ListStyleType.NONE &&
+                firstLineIndentDp < 0f &&
+                leftIndentDp <= (indentLevel + 1) * 38f
+            val normalizedLeftIndentDp = if (isStandardWordListHanging) 0f else leftIndentDp
+            val normalizedFirstLineIndentDp = if (listType != ListStyleType.NONE && firstLineIndentDp < 0f) {
+                0f
+            } else {
+                firstLineIndentDp
+            }
             finalBlocks.add(
                 ParagraphBlock(
                     runs = safeRuns,
@@ -1089,9 +1254,9 @@ class DocxService(private val context: Context) {
                     spaceAfterDp = spaceAfterDp,
                     listType = listType,
                     indentLevel = indentLevel,
-                    leftIndentDp = leftIndentDp,
+                    leftIndentDp = normalizedLeftIndentDp,
                     rightIndentDp = rightIndentDp,
-                    firstLineIndentDp = firstLineIndentDp
+                    firstLineIndentDp = normalizedFirstLineIndentDp
                 )
             )
         }
@@ -1107,6 +1272,15 @@ class DocxService(private val context: Context) {
         warnings: MutableList<String>
     ): TableBlock? {
         val rawRows = mutableListOf<Pair<Boolean, List<ParsedCell>>>()
+        val gridColTwips = mutableListOf<Float>()
+        var inTblBorders = false
+        var hasOuterBorder = true
+        var hasInsideH = true
+        var hasInsideV = true
+        var hasLeftRightBorder = true
+        var borderColorArgb = 0xFF3E4551L
+        var borderWidthDp = 1f
+
         val startDepth = parser.depth
         var event = parser.next()
 
@@ -1114,8 +1288,39 @@ class DocxService(private val context: Context) {
             if (event == XmlPullParser.END_TAG && localName(parser.name) == "tbl" && parser.depth == startDepth) {
                 break
             }
-            if (event == XmlPullParser.START_TAG && localName(parser.name) == "tr") {
-                rawRows.add(parseTableRowElement(parser, warnings))
+            when (event) {
+                XmlPullParser.START_TAG -> when (localName(parser.name)) {
+                    "tblBorders" -> inTblBorders = true
+                    "top", "bottom" -> if (inTblBorders) {
+                        val v = getWordAttr(parser, "val")?.lowercase(Locale.ROOT)
+                        if (v == "none" || v == "nil") hasOuterBorder = false
+                        parseHexColor(getWordAttr(parser, "color"))?.let { borderColorArgb = it }
+                        getWordAttr(parser, "sz")?.toFloatOrNull()?.let { sz ->
+                            borderWidthDp = (sz / 6f).coerceIn(0.5f, 3f)
+                        }
+                    }
+                    "left", "right" -> if (inTblBorders) {
+                        val v = getWordAttr(parser, "val")?.lowercase(Locale.ROOT)
+                        if (v == "none" || v == "nil") hasLeftRightBorder = false
+                    }
+                    "insideH" -> if (inTblBorders) {
+                        val v = getWordAttr(parser, "val")?.lowercase(Locale.ROOT)
+                        if (v == "none" || v == "nil") hasInsideH = false
+                    }
+                    "insideV" -> if (inTblBorders) {
+                        val v = getWordAttr(parser, "val")?.lowercase(Locale.ROOT)
+                        if (v == "none" || v == "nil") hasInsideV = false
+                    }
+                    "gridCol" -> {
+                        getWordAttr(parser, "w")?.toFloatOrNull()?.takeIf { it > 0f }?.let {
+                            gridColTwips.add(it)
+                        }
+                    }
+                    "tr" -> rawRows.add(parseTableRowElement(parser, warnings))
+                }
+                XmlPullParser.END_TAG -> {
+                    if (localName(parser.name) == "tblBorders") inTblBorders = false
+                }
             }
             event = parser.next()
         }
@@ -1172,11 +1377,13 @@ class DocxService(private val context: Context) {
                     rowCells.add(
                         TableCellModel(
                             id = cellId,
-                            text = pc.text.trim(),
+                            text = pc.text.trimEnd('\n'),
                             isBold = pc.isBold || isHeader,
                             isItalic = pc.isItalic,
                             alignment = pc.alignment,
                             backgroundColorArgb = pc.fillArgb,
+                            textColorArgb = pc.textColorArgb,
+                            fontSizePt = pc.fontSizePt,
                             colSpan = span,
                             rowSpan = 1
                         )
@@ -1200,15 +1407,36 @@ class DocxService(private val context: Context) {
             normalizedRows.add(
                 TableRowModel(
                     cells = rowCells.take(maxCols),
-                    isHeaderRow = isHeader || rIdx == 0
+                    isHeaderRow = isHeader
                 )
             )
         }
 
+        val resolvedWeights = if (gridColTwips.size >= maxCols) {
+            val slice = gridColTwips.take(maxCols)
+            val minW = slice.minOrNull()?.coerceAtLeast(100f) ?: 1000f
+            slice.map { (it / minW).coerceIn(0.4f, 4.0f) }
+        } else {
+            List(maxCols) { 1f }
+        }
+
+        val resolvedBorderStyle = when {
+            !hasOuterBorder && !hasInsideH && !hasInsideV -> TableBorderStyle.NONE
+            hasOuterBorder && !hasLeftRightBorder && hasInsideH && !hasInsideV -> TableBorderStyle.HORIZONTAL_ONLY
+            hasOuterBorder && !hasInsideH && !hasInsideV -> TableBorderStyle.OUTSIDE_ONLY
+            else -> TableBorderStyle.ALL_GRID
+        }
+
         return TableBlock(
             rows = normalizedRows,
+            borders = TableBorders(
+                style = resolvedBorderStyle,
+                lineType = TableBorderLineType.SOLID,
+                widthDp = borderWidthDp,
+                colorArgb = borderColorArgb
+            ),
             bandedRows = normalizedRows.size > 2,
-            columnWeights = List(maxCols) { 1f },
+            columnWeights = resolvedWeights,
             cellPadding = TableCellPadding.NORMAL
         )
     }
@@ -1221,7 +1449,9 @@ class DocxService(private val context: Context) {
         val isBold: Boolean,
         val isItalic: Boolean,
         val alignment: TextAlignment,
-        val fillArgb: Long?
+        val fillArgb: Long?,
+        val textColorArgb: Long,
+        val fontSizePt: Float
     )
 
     private fun parseTableRowElement(
@@ -1260,7 +1490,10 @@ class DocxService(private val context: Context) {
         var isItalic = false
         var alignment = TextAlignment.LEFT
         var fillArgb: Long? = null
+        var textColorArgb = 0xFF1A1C20L
+        var fontSizePt = 12f
         var inTcPr = false
+        var inRPr = false
         var paragraphCount = 0
 
         val startDepth = parser.depth
@@ -1272,6 +1505,7 @@ class DocxService(private val context: Context) {
             when (event) {
                 XmlPullParser.START_TAG -> when (localName(parser.name)) {
                     "tcPr" -> inTcPr = true
+                    "rPr" -> inRPr = true
                     "gridSpan" -> if (inTcPr) {
                         colSpan = getWordAttr(parser, "val")?.toIntOrNull()?.coerceIn(1, 10) ?: 1
                     }
@@ -1283,7 +1517,7 @@ class DocxService(private val context: Context) {
                         fillArgb = parseHexColor(getWordAttr(parser, "fill"))
                     }
                     "p" -> {
-                        if (paragraphCount > 0 && textSb.isNotEmpty()) textSb.append("\n")
+                        if (paragraphCount > 0) textSb.append("\n")
                         paragraphCount++
                     }
                     "jc" -> {
@@ -1294,13 +1528,22 @@ class DocxService(private val context: Context) {
                             else -> TextAlignment.LEFT
                         }
                     }
-                    "b" -> if (getWordAttr(parser, "val") != "0") isBold = true
-                    "i" -> if (getWordAttr(parser, "val") != "0") isItalic = true
+                    "b" -> if (getWordAttr(parser, "val") != "0" && getWordAttr(parser, "val") != "false") isBold = true
+                    "i" -> if (getWordAttr(parser, "val") != "0" && getWordAttr(parser, "val") != "false") isItalic = true
+                    "color" -> if (inRPr) {
+                        parseHexColor(getWordAttr(parser, "val"))?.let { textColorArgb = it }
+                    }
+                    "sz" -> if (inRPr) {
+                        getWordAttr(parser, "val")?.toFloatOrNull()?.let { halfPt ->
+                            fontSizePt = (halfPt / 2f).coerceIn(8f, 36f)
+                        }
+                    }
                     "t" -> textSb.append(runCatching { parser.nextText() }.getOrDefault(""))
                     "tbl" -> warnings.add("Se detectó una tabla anidada; su texto fue aplanado dentro de la celda.")
                 }
-                XmlPullParser.END_TAG -> {
-                    if (localName(parser.name) == "tcPr") inTcPr = false
+                XmlPullParser.END_TAG -> when (localName(parser.name)) {
+                    "tcPr" -> inTcPr = false
+                    "rPr" -> inRPr = false
                 }
             }
             event = parser.next()
@@ -1314,7 +1557,9 @@ class DocxService(private val context: Context) {
             isBold = isBold,
             isItalic = isItalic,
             alignment = alignment,
-            fillArgb = fillArgb
+            fillArgb = fillArgb,
+            textColorArgb = textColorArgb,
+            fontSizePt = fontSizePt
         )
     }
 
@@ -1381,7 +1626,10 @@ class DocxService(private val context: Context) {
         cxEmu: Long,
         cyEmu: Long,
         wrapMode: ImageWrapMode,
-        alignment: TextAlignment
+        alignment: TextAlignment,
+        wrapMarginDp: Float = 12f,
+        offsetXFraction: Float = 0.08f,
+        offsetYDp: Float = 24f
     ): ImageBlock {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(localPath, bounds)
@@ -1403,6 +1651,9 @@ class DocxService(private val context: Context) {
             lockAspectRatio = true,
             wrapMode = wrapMode,
             alignment = alignment,
+            offsetXFraction = offsetXFraction.coerceIn(0f, 1f),
+            offsetYDp = offsetYDp.coerceIn(0f, 480f),
+            wrapMarginDp = wrapMarginDp.coerceIn(0f, 36f),
             opacity = if (wrapMode == ImageWrapMode.BEHIND) 0.45f else 1.0f
         )
     }

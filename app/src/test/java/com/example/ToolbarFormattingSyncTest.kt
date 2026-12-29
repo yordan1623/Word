@@ -109,6 +109,12 @@ class ToolbarFormattingSyncTest {
         val viewModel = EditorViewModel(repository = repository)
         advanceUntilIdle()
         viewModel.openDocumentById(doc.id)
+        var attempts = 0
+        while (viewModel.uiState.value.document.id != doc.id && attempts < 200) {
+            advanceUntilIdle()
+            Thread.sleep(10)
+            attempts++
+        }
         advanceUntilIdle()
 
         // 1. Selecting "mundo" [5, 10) immediately activates Bold

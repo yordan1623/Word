@@ -59,6 +59,8 @@ fun SaveDocumentDialog(
     initialDocumentTitle: String,
     savedFolder: SavedFolderInfo?,
     isSaving: Boolean,
+    isImportedDocx: Boolean = false,
+    originalBackupFileName: String? = null,
     onChangeFolder: () -> Unit,
     onSave: (fileName: String, format: ExportDocumentFormat) -> Unit,
     onDismiss: () -> Unit
@@ -71,7 +73,14 @@ fun SaveDocumentDialog(
         .removeSuffix(".PDF")
         .ifBlank { "Documento" }
 
-    var fileName by rememberSaveable(initialDocumentTitle) { mutableStateOf(initialBaseName) }
+    // Default to a non-destructive "Guardar como" copy name for imported .docx files so the original stays intact
+    val suggestedBaseName = if (isImportedDocx && !initialBaseName.endsWith("_editado", ignoreCase = true)) {
+        "${initialBaseName}_editado"
+    } else {
+        initialBaseName
+    }
+
+    var fileName by rememberSaveable(initialDocumentTitle, isImportedDocx) { mutableStateOf(suggestedBaseName) }
     var selectedFormatName by rememberSaveable { mutableStateOf(ExportDocumentFormat.DOCX.name) }
     val selectedFormat = ExportDocumentFormat.entries.firstOrNull { it.name == selectedFormatName }
         ?: ExportDocumentFormat.DOCX
@@ -257,11 +266,77 @@ fun SaveDocumentDialog(
                     }
                 }
 
-                Text(
-                    text = "Se guardará con compatibilidad para Microsoft Word y Google Docs, preservando formato de papel, márgenes, estilos, tablas e imágenes.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.ribbonIconMuted
-                )
+                if (selectedFormat == ExportDocumentFormat.DOCX) {
+                    // Mandatory backup safeguard badge
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (palette.isDark) Color(0xFF152A22) else Color(0xFFEAF7F0),
+                        border = BorderStroke(1.dp, if (palette.isDark) Color(0xFF285C45) else Color(0xFFB7E4C7)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_dialog_backup_notice")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = "Respaldo de seguridad",
+                                tint = Color(0xFF1F7A4C),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (originalBackupFileName != null) {
+                                    "Protección activa: se conserva una copia intacta del archivo original ($originalBackupFileName). Si guardas sobre un archivo existente, se creará un respaldo automático previo."
+                                } else {
+                                    "Protección activa: usa un nombre nuevo (Guardar como) o, si ya existe un .docx con ese nombre, la app creará automáticamente un respaldo intacto antes de guardar."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (palette.isDark) Color(0xFFD8F3DC) else Color(0xFF1B4332)
+                            )
+                        }
+                    }
+
+                    // Preventive Word / Google Docs compatibility warning
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (palette.isDark) Color(0xFF2B2214) else Color(0xFFFFF8E6),
+                        border = BorderStroke(1.dp, if (palette.isDark) Color(0xFF705421) else Color(0xFFF3D18A)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_dialog_docx_compatibility_warning")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.WarningAmber,
+                                contentDescription = "Aviso preventivo de compatibilidad",
+                                tint = Color(0xFFD97706),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Aviso preventivo (.docx): se conservan párrafos, tablas, imágenes y listas, pero elementos complejos de Word como gráficos, ecuaciones matemáticas, SmartArt o notas al pie podrían perderse o desconfigurarse al exportar. Te recomendamos revisar el resultado final en Microsoft Word o Google Docs.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (palette.isDark) Color(0xFFFDE68A) else Color(0xFF6B4605)
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Se exportará un PDF fiel a la maquetación actual (formato de papel, márgenes, estilos, tablas e imágenes).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.ribbonIconMuted
+                    )
+                }
             }
         },
         confirmButton = {
@@ -304,6 +379,7 @@ fun SaveDocumentDialog(
 fun DocxImportNoticeDialog(
     documentTitle: String,
     warnings: List<String>,
+    backupFileName: String? = null,
     onDismiss: () -> Unit
 ) {
     val palette = LocalWordPalette.current
@@ -312,13 +388,13 @@ fun DocxImportNoticeDialog(
         icon = {
             Icon(
                 imageVector = Icons.Filled.WarningAmber,
-                contentDescription = "Avisos de importación",
+                contentDescription = "Aviso de compatibilidad .docx",
                 tint = Color(0xFFD97706)
             )
         },
         title = {
             Text(
-                text = "Importado con avisos",
+                text = if (warnings.isNotEmpty()) "Importado con avisos (.docx)" else "Documento .docx importado",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
         },
@@ -327,20 +403,46 @@ fun DocxImportNoticeDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (palette.isDark) Color(0xFF152A22) else Color(0xFFEAF7F0),
+                    border = BorderStroke(1.dp, if (palette.isDark) Color(0xFF285C45) else Color(0xFFB7E4C7)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (backupFileName != null) {
+                            "Copia de seguridad intacta creada: \"$backupFileName\". El archivo original permanecerá protegido."
+                        } else {
+                            "El archivo original de \"$documentTitle\" no se sobrescribirá automáticamente; al guardar se sugerirá una copia nueva."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (palette.isDark) Color(0xFFD8F3DC) else Color(0xFF1B4332),
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+
                 Text(
-                    text = "Se cargó el contenido compatible de \"$documentTitle\", pero algunos elementos avanzados no se pudieron reproducir por completo:",
+                    text = "Aviso preventivo: elementos complejos como gráficos, ecuaciones matemáticas, SmartArt o notas al pie podrían perderse o desconfigurarse al exportar. Revisa siempre el resultado final en Microsoft Word o Google Docs.",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.ribbonIconDefault
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                warnings.forEach { warning ->
+
+                if (warnings.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "• $warning",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.ribbonIconMuted
+                        text = "Detalles detectados en este archivo:",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.ribbonIconDefault
                     )
+                    warnings.forEach { warning ->
+                        Text(
+                            text = "• $warning",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.ribbonIconMuted
+                        )
+                    }
                 }
             }
         },

@@ -8,45 +8,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
 
-// Bundled local Google Fonts (Carlito is metric-compatible with Calibri)
+// Bundled local Google Fonts (static Regular .ttf files).
+// Register ONLY FontWeight.Normal so Compose's FontSynthesis.All automatically synthesizes
+// crisp Bold (700) and Italic glyphs whenever Bold/Italic formatting is applied.
+// Mapping FontWeight.Bold to a static Regular .ttf disables Compose weight synthesis!
 val CarlitoFontFamily = FontFamily(
-    Font(R.font.carlito, FontWeight.Normal),
-    Font(R.font.carlito, FontWeight.Medium),
-    Font(R.font.carlito, FontWeight.SemiBold),
-    Font(R.font.carlito, FontWeight.Bold)
+    Font(R.font.carlito, FontWeight.Normal)
 )
 
 val InterFontFamily = FontFamily(
-    Font(R.font.inter, FontWeight.Normal),
-    Font(R.font.inter, FontWeight.Medium),
-    Font(R.font.inter, FontWeight.SemiBold),
-    Font(R.font.inter, FontWeight.Bold)
+    Font(R.font.inter, FontWeight.Normal)
 )
 
 val MerriweatherFontFamily = FontFamily(
-    Font(R.font.merriweather, FontWeight.Normal),
-    Font(R.font.merriweather, FontWeight.Medium),
-    Font(R.font.merriweather, FontWeight.Bold)
+    Font(R.font.merriweather, FontWeight.Normal)
 )
 
 val LoraFontFamily = FontFamily(
-    Font(R.font.lora, FontWeight.Normal),
-    Font(R.font.lora, FontWeight.Medium),
-    Font(R.font.lora, FontWeight.SemiBold),
-    Font(R.font.lora, FontWeight.Bold)
+    Font(R.font.lora, FontWeight.Normal)
 )
 
 val RobotoMonoFontFamily = FontFamily(
-    Font(R.font.roboto_mono, FontWeight.Normal),
-    Font(R.font.roboto_mono, FontWeight.Medium),
-    Font(R.font.roboto_mono, FontWeight.Bold)
+    Font(R.font.roboto_mono, FontWeight.Normal)
 )
 
 val JetBrainsMonoFontFamily = FontFamily(
-    Font(R.font.jetbrains_mono, FontWeight.Normal),
-    Font(R.font.jetbrains_mono, FontWeight.Medium),
-    Font(R.font.jetbrains_mono, FontWeight.SemiBold),
-    Font(R.font.jetbrains_mono, FontWeight.Bold)
+    Font(R.font.jetbrains_mono, FontWeight.Normal)
 )
 
 enum class FontCategory(val label: String, val shortLabel: String) {
