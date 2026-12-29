@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.example.data.ai.AiWritingAssistantEngine
 import com.example.data.autosave.AutosaveService
 import com.example.data.docx.DocxService
 import com.example.data.media.ImportedImageAsset
@@ -18,13 +19,25 @@ import com.example.domain.command.CommandSource
 import com.example.domain.command.EditorCommand
 import com.example.domain.command.EditorCommandDispatcher
 import com.example.domain.command.TextNavigationEngine
+import com.example.domain.engine.AcademicCitationEngine
 import com.example.domain.engine.DictationTextProcessor
 import com.example.domain.engine.DocumentAnalysisEngine
 import com.example.domain.engine.FormattingEngine
 import com.example.domain.engine.ImageLayoutEngine
 import com.example.domain.engine.PaginationEngine
+import com.example.domain.engine.PeruvianDocumentGenerator
+import com.example.domain.engine.PeruvianFormValidator
 import com.example.domain.engine.TableEngine
 import com.example.domain.engine.UndoRedoManager
+import com.example.domain.model.AcademicFormatStyle
+import com.example.domain.model.AcademicSource
+import com.example.domain.model.AiAssistAction
+import com.example.domain.model.AiProvider
+import com.example.domain.model.AiResult
+import com.example.domain.model.AiRewriteMode
+import com.example.domain.model.AiServiceError
+import com.example.domain.model.AiToneStyle
+import com.example.domain.model.ApaCoverPageData
 import com.example.domain.model.DividerBlock
 import com.example.domain.model.DocumentBlock
 import com.example.domain.model.DocumentModel
@@ -40,6 +53,7 @@ import com.example.domain.model.PageOrientation
 import com.example.domain.model.PageSizePreset
 import com.example.domain.model.ParagraphBlock
 import com.example.domain.model.ParagraphStyleType
+import com.example.domain.model.PeruvianFormInput
 import com.example.domain.model.TableBlock
 import com.example.domain.model.TableBorderStyle
 import com.example.domain.model.TableBorders
@@ -68,6 +82,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
@@ -85,12 +100,20 @@ class EditorViewModel(
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     private val docxService: DocxService? = null,
     private val autosaveService: AutosaveService? = null,
-    private val storageFolderService: StorageFolderService? = null
+    private val storageFolderService: StorageFolderService? = null,
+    private val aiService: AiWritingAssistantEngine? = null,
+    private val liveGrammarDebounceMs: Long = 1500L
 ) : ViewModel(), EditorCommandDispatcher {
 
     private val undoRedo = UndoRedoManager()
     private var autosaveJob: Job? = null
+    private var aiKeyValidationJob: Job? = null
+    private var activeAiActionJob: Job? = null
+    private var liveGrammarJob: Job? = null
+    private var lastLiveCheckedText: String? = null
     private var hasPendingTypingFormat: Boolean = false
+    private var copiedRichPlainText: String? = null
+    private var copiedRichRuns: List<TextRun>? = null
     private val librarySearchFlow = MutableStateFlow("")
     private val activeDocumentIdFlow = MutableStateFlow<String?>(null)
 
@@ -98,6 +121,7 @@ class EditorViewModel(
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
     init {
+        refreshAiConfigFromVault()
         observeLibrary()
         observeActiveRevisions()
         observeStateForConfigSurvival()
@@ -168,6 +192,9 @@ class EditorViewModel(
         viewModelScope.launch {
             librarySearchFlow
                 .flatMapLatest { query -> repository.searchDocumentSummaries(query) }
+                .catch { e ->
+                    if (e !is IllegalStateException) throw e
+                }
                 .collect { summaries ->
                     _uiState.update { it.copy(savedDocuments = summaries) }
                 }
@@ -179,6 +206,9 @@ class EditorViewModel(
             activeDocumentIdFlow
                 .filterNotNull()
                 .flatMapLatest { docId -> repository.observeRevisions(docId) }
+                .catch { e ->
+                    if (e !is IllegalStateException) throw e
+                }
                 .collect { revisions ->
                     _uiState.update { it.copy(currentRevisions = revisions) }
                 }
@@ -401,7 +431,7 @@ class EditorViewModel(
             EditorCommand.OpenFind -> openFindBar(focusReplace = false)
             EditorCommand.OpenReplace -> openFindBar(focusReplace = true)
             EditorCommand.SelectAll -> selectAllInActiveParagraph()
-            EditorCommand.CopySelection -> Unit // Clipboard write handled at UI boundary via selectedPlainText()
+            EditorCommand.CopySelection -> captureSelectedRichRuns()
             EditorCommand.CutSelection -> cutActiveSelection()
             is EditorCommand.PasteText -> pastePlainText(command.text)
 
@@ -593,6 +623,21 @@ class EditorViewModel(
         }
     }
 
+    private fun captureSelectedRichRuns() {
+        val targetId = resolveActiveParagraphId() ?: return
+        val state = _uiState.value
+        val paragraph = state.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .firstOrNull { it.id == targetId } ?: return
+        val text = paragraph.plainText
+        val start = minOf(state.selection.startOffset, state.selection.endOffset).coerceIn(0, text.length)
+        val end = maxOf(state.selection.startOffset, state.selection.endOffset).coerceIn(0, text.length)
+        if (end <= start) return
+        val sliced = FormattingEngine.sliceRuns(paragraph.runs, start, end)
+        copiedRichPlainText = sliced.joinToString("") { it.text }
+        copiedRichRuns = sliced
+    }
+
     private fun cutActiveSelection() {
         val targetId = resolveActiveParagraphId() ?: return
         val state = _uiState.value
@@ -604,6 +649,7 @@ class EditorViewModel(
         val end = maxOf(state.selection.startOffset, state.selection.endOffset).coerceIn(0, text.length)
         if (end <= start) return
 
+        captureSelectedRichRuns()
         val nextText = text.removeRange(start, end)
         onParagraphTextChanged(targetId, nextText, TextRange(start, start))
         _uiState.update { it.copy(selectionCommandEpoch = it.selectionCommandEpoch + 1, isContextMenuVisible = false) }
@@ -619,6 +665,31 @@ class EditorViewModel(
         val text = paragraph.plainText
         val start = minOf(state.selection.startOffset, state.selection.endOffset).coerceIn(0, text.length)
         val end = maxOf(state.selection.startOffset, state.selection.endOffset).coerceIn(0, text.length)
+
+        // If pasting runs copied/cut internally (e.g. moving a citation), preserve citationSourceId & styles
+        val richRuns = copiedRichRuns
+        if (richRuns != null && pasted == copiedRichPlainText && richRuns.any { it.citationSourceId != null }) {
+            val prefixRuns = FormattingEngine.sliceRuns(paragraph.runs, 0, start)
+            val suffixRuns = FormattingEngine.sliceRuns(paragraph.runs, end, text.length)
+            val nextRuns = FormattingEngine.normalizeRuns(prefixRuns + richRuns + suffixRuns)
+            val nextCursor = start + pasted.length
+            mutateDocument { doc ->
+                doc.copy(blocks = doc.blocks.map { blk ->
+                    if (blk is ParagraphBlock && blk.id == targetId) {
+                        blk.copy(runs = nextRuns)
+                    } else blk
+                })
+            }
+            _uiState.update {
+                it.copy(
+                    selection = ActiveSelection(blockId = targetId, startOffset = nextCursor, endOffset = nextCursor),
+                    selectionCommandEpoch = it.selectionCommandEpoch + 1,
+                    isContextMenuVisible = false
+                )
+            }
+            return
+        }
+
         val sanitized = pasted.replace("\r\n", " ").replace('\n', ' ')
         val nextText = text.substring(0, start) + sanitized + text.substring(end)
         val nextCursor = start + sanitized.length
@@ -759,6 +830,224 @@ class EditorViewModel(
             _uiState.update { it.copy(currentScreen = AppScreen.EDITOR) }
             postToast("Plantilla guardada en Room: ${template.title}")
         }
+    }
+
+    // --- Formatos Peruanos (Trámites) ---
+
+    fun createPeruvianFormDocument(input: PeruvianFormInput) {
+        val validation = PeruvianFormValidator.validateAll(input)
+        if (!validation.isValid) {
+            postToast(validation.fieldErrors.values.firstOrNull() ?: "Completa los campos obligatorios.")
+            return
+        }
+        viewModelScope.launch {
+            val generated = PeruvianDocumentGenerator.generate(input)
+            repository.saveDocument(generated)
+            repository.saveRevisionSnapshot(generated, "Creado desde Trámites (${input.formType.titleEs})")
+            applyLoadedDocument(generated)
+            _uiState.update {
+                it.copy(
+                    currentScreen = AppScreen.EDITOR,
+                    activeDialog = EditorDialog.None
+                )
+            }
+            postToast("Formato generado: ${input.formType.titleEs}. Verifica los requisitos de la entidad antes de presentarlo.")
+        }
+    }
+
+    // --- Formatos Académicos (APA 7 & Vancouver) y Gestor de Citas ---
+
+    fun createAcademicDocument(
+        style: AcademicFormatStyle,
+        title: String,
+        coverPage: ApaCoverPageData,
+        includeCoverPage: Boolean
+    ) {
+        viewModelScope.launch {
+            val created = AcademicCitationEngine.createAcademicDocument(
+                style = style,
+                title = title,
+                coverPage = coverPage,
+                includeCoverPage = includeCoverPage
+            )
+            repository.saveDocument(created)
+            repository.saveRevisionSnapshot(created, "Documento ${style.labelEs} creado")
+            applyLoadedDocument(created)
+            _uiState.update {
+                it.copy(
+                    currentScreen = AppScreen.EDITOR,
+                    activeTab = RibbonTab.REFERENCES,
+                    activeDialog = EditorDialog.None
+                )
+            }
+            postToast("Documento ${style.labelEs} listo para editar")
+        }
+    }
+
+    fun openAcademicSetupDialog(
+        createNewDocument: Boolean = false,
+        initialStyle: AcademicFormatStyle? = null
+    ) {
+        val resolved = initialStyle ?: _uiState.value.document.academicConfig.style
+        openDialog(
+            EditorDialog.AcademicSetup(
+                createNewDocument = createNewDocument,
+                initialStyle = resolved
+            )
+        )
+    }
+
+    fun configureAcademicFormat(
+        style: AcademicFormatStyle,
+        coverPage: ApaCoverPageData,
+        includeCoverPage: Boolean
+    ) {
+        mutateDocument { doc ->
+            AcademicCitationEngine.applyAcademicFormat(
+                document = doc,
+                style = style,
+                coverPage = coverPage,
+                includeCoverPage = includeCoverPage
+            )
+        }
+        _uiState.update { it.copy(activeDialog = EditorDialog.None) }
+        postToast("Formato académico actualizado: ${style.labelEs}")
+    }
+
+    fun switchAcademicStyleQuick(style: AcademicFormatStyle) {
+        val current = _uiState.value.document.academicConfig
+        mutateDocument { doc ->
+            AcademicCitationEngine.applyAcademicFormat(
+                document = doc,
+                style = style,
+                coverPage = current.coverPage,
+                includeCoverPage = current.includeCoverPage
+            )
+        }
+        postToast("Estilo actualizado a ${style.labelEs}")
+    }
+
+    fun togglePageNumbers() {
+        mutateDocument { doc ->
+            val nextEnabled = !doc.pageSetup.showPageNumbers
+            doc.copy(pageSetup = doc.pageSetup.copy(showPageNumbers = nextEnabled))
+        }
+        val enabled = _uiState.value.document.pageSetup.showPageNumbers
+        postToast(if (enabled) "Numeración de páginas activada" else "Numeración de páginas oculta")
+    }
+
+    fun upsertAcademicSource(source: AcademicSource) {
+        val validation = AcademicCitationEngine.validateSource(source)
+        if (!validation.isValid) {
+            postToast(validation.fieldErrors.values.first())
+            return
+        }
+        mutateDocument { doc ->
+            val existing = doc.academicConfig.sources
+            val idx = existing.indexOfFirst { it.id == source.id }
+            val nextSources = if (idx >= 0) {
+                existing.toMutableList().apply { set(idx, source) }
+            } else {
+                existing + source
+            }
+            val effectiveStyle = if (doc.academicConfig.style == AcademicFormatStyle.NONE) {
+                AcademicFormatStyle.APA_7
+            } else {
+                doc.academicConfig.style
+            }
+            doc.copy(
+                academicConfig = doc.academicConfig.copy(
+                    style = effectiveStyle,
+                    sources = nextSources
+                )
+            )
+        }
+        postToast("Fuente guardada: ${source.authors} (${source.year})")
+    }
+
+    fun deleteAcademicSource(sourceId: String) {
+        mutateDocument { doc ->
+            val nextSources = doc.academicConfig.sources.filterNot { it.id == sourceId }
+            val cleanedBlocks = doc.blocks.map { block ->
+                if (block is ParagraphBlock && block.runs.any { it.citationSourceId == sourceId }) {
+                    val remaining = block.runs.filterNot { it.citationSourceId == sourceId }
+                    val fallbackFmt = block.runs.firstOrNull()?.format ?: TextStyleFormat()
+                    block.copy(runs = FormattingEngine.normalizeRuns(remaining).ifEmpty { listOf(TextRun("", fallbackFmt)) })
+                } else block
+            }
+            doc.copy(
+                blocks = cleanedBlocks,
+                academicConfig = doc.academicConfig.copy(sources = nextSources)
+            )
+        }
+        postToast("Fuente eliminada y referencias actualizadas")
+    }
+
+    fun insertCitationAtCursor(sourceId: String, pageNumber: String? = null) {
+        val targetId = resolveActiveParagraphId() ?: return
+        val state = _uiState.value
+        val activePara = state.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .firstOrNull { it.id == targetId } ?: return
+        // Avoid inserting citations inside auto-generated references blocks
+        val safeTargetId = if (activePara.id.startsWith(AcademicCitationEngine.AUTO_REF_PREFIX)) {
+            state.document.blocks
+                .filterIsInstance<ParagraphBlock>()
+                .lastOrNull { !it.id.startsWith(AcademicCitationEngine.AUTO_REF_PREFIX) }
+                ?.id ?: return
+        } else {
+            targetId
+        }
+        val safePara = state.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .firstOrNull { it.id == safeTargetId } ?: return
+        val offset = if (safeTargetId == state.selection.blockId) {
+            state.selection.endOffset.coerceIn(0, safePara.plainText.length)
+        } else {
+            safePara.plainText.length
+        }
+
+        var newCursorOffset = offset
+        mutateDocument { doc ->
+            val ensuredDoc = if (doc.academicConfig.style == AcademicFormatStyle.NONE) {
+                doc.copy(academicConfig = doc.academicConfig.copy(style = AcademicFormatStyle.APA_7))
+            } else doc
+            val (nextDoc, cursorAfter) = AcademicCitationEngine.insertCitation(
+                document = ensuredDoc,
+                blockId = safeTargetId,
+                cursorOffset = offset,
+                sourceId = sourceId,
+                pageNumber = pageNumber
+            )
+            newCursorOffset = cursorAfter
+            nextDoc
+        }
+        _uiState.update {
+            it.copy(
+                selection = ActiveSelection(blockId = safeTargetId, startOffset = newCursorOffset, endOffset = newCursorOffset),
+                selectionCommandEpoch = it.selectionCommandEpoch + 1
+            )
+        }
+        postToast("Cita insertada y referencias actualizadas")
+    }
+
+    fun removeCitationOccurrence(blockId: String, runIndex: Int) {
+        mutateDocument { doc ->
+            AcademicCitationEngine.removeCitationOccurrence(doc, blockId, runIndex)
+        }
+        postToast("Cita eliminada y numeración actualizada")
+    }
+
+    fun moveParagraphBlock(blockId: String, delta: Int) {
+        mutateDocument { doc ->
+            AcademicCitationEngine.moveBlockAndSynchronize(doc, blockId, delta)
+        }
+        postToast("Párrafo reordenado y citas sincronizadas")
+    }
+
+    fun moveActiveParagraph(delta: Int) {
+        val targetId = resolveActiveParagraphId() ?: return
+        moveParagraphBlock(targetId, delta)
     }
 
     fun updateLibrarySearch(query: String) {
@@ -1223,9 +1512,18 @@ class EditorViewModel(
                 activeParagraphStyle = updatedParagraph?.styleType ?: it.activeParagraphStyle,
                 activeAlignment = updatedParagraph?.alignment ?: it.activeAlignment,
                 activeLineSpacing = updatedParagraph?.lineSpacing ?: it.activeLineSpacing,
-                activeListType = updatedParagraph?.listType ?: it.activeListType
+                activeListType = updatedParagraph?.listType ?: it.activeListType,
+                aiState = if (it.aiState.liveGrammarResult?.sourceParagraphId == blockId &&
+                    it.aiState.liveGrammarResult.sourceText != newText
+                ) {
+                    it.aiState.copy(liveGrammarResult = null, liveGrammarError = null)
+                } else {
+                    it.aiState
+                }
             )
         }
+
+        scheduleLiveGrammarCheck(blockId = blockId, text = newText)
     }
 
     fun splitParagraph(blockId: String, offset: Int) {
@@ -1420,10 +1718,43 @@ class EditorViewModel(
 
     fun applyStylePreset(styleType: ParagraphStyleType) {
         val targetId = resolveActiveParagraphId() ?: return
+        val academicStyle = _uiState.value.document.academicConfig.style
+        if (academicStyle == AcademicFormatStyle.APA_7 && styleType in setOf(
+                ParagraphStyleType.HEADING_1,
+                ParagraphStyleType.HEADING_2,
+                ParagraphStyleType.HEADING_3,
+                ParagraphStyleType.HEADING_4,
+                ParagraphStyleType.HEADING_5,
+                ParagraphStyleType.NORMAL
+            )
+        ) {
+            var appliedBlock: ParagraphBlock? = null
+            mutateDocument { doc ->
+                doc.copy(blocks = doc.blocks.map { blk ->
+                    if (blk is ParagraphBlock && blk.id == targetId) {
+                        AcademicCitationEngine.applyAcademicHeadingStyle(blk, styleType, academicStyle)
+                            .also { appliedBlock = it }
+                    } else blk
+                })
+            }
+            val updated = appliedBlock
+            if (updated != null) {
+                _uiState.update {
+                    it.copy(
+                        activeParagraphStyle = updated.styleType,
+                        activeAlignment = updated.alignment,
+                        activeLineSpacing = updated.lineSpacing,
+                        activeFormat = updated.runs.firstOrNull()?.format ?: it.activeFormat
+                    )
+                }
+            }
+            return
+        }
+
         val theme = _uiState.value.document.pageSetup.themePreset
         val basePreset = FormattingEngine.stylePresetFormat(styleType)
         val themedFormat = when (styleType) {
-            ParagraphStyleType.HEADING_1, ParagraphStyleType.HEADING_2 -> basePreset.copy(
+            ParagraphStyleType.HEADING_1, ParagraphStyleType.HEADING_2, ParagraphStyleType.HEADING_3 -> basePreset.copy(
                 fontFamily = theme.fontFamily,
                 textColorArgb = theme.primaryHeadingArgb
             )
@@ -2694,7 +3025,13 @@ class EditorViewModel(
         transform: (DocumentModel) -> DocumentModel
     ) {
         val current = _uiState.value.document
-        val updated = transform(current)
+        val rawUpdated = transform(current)
+        if (rawUpdated == current) return
+        val updated = if (rawUpdated.academicConfig.style != AcademicFormatStyle.NONE) {
+            AcademicCitationEngine.synchronizeDocument(rawUpdated)
+        } else {
+            rawUpdated
+        }
         if (updated == current) return
         if (recordHistory) {
             undoRedo.recordSnapshot(current)
@@ -2728,13 +3065,681 @@ class EditorViewModel(
         _uiState.update { it.copy(statusToast = message) }
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Custom API Key Management & Intelligent AI Writing Assistant (Tone, Rewrite, Live Grammar)
+    // ---------------------------------------------------------------------------------------------
+
+    private fun refreshAiConfigFromVault() {
+        val service = aiService ?: return
+        val snapshot = service.loadConfig()
+        _uiState.update { state ->
+            state.copy(aiState = state.aiState.copy(config = snapshot))
+        }
+    }
+
+    fun openAiSettings() {
+        refreshAiConfigFromVault()
+        _uiState.update { state ->
+            state.copy(
+                activeDialog = EditorDialog.AiSettings,
+                aiState = state.aiState.copy(
+                    validationFeedback = null,
+                    validationError = null
+                )
+            )
+        }
+    }
+
+    fun clearAiValidationMessages() {
+        _uiState.update { state ->
+            state.copy(
+                aiState = state.aiState.copy(
+                    validationFeedback = null,
+                    validationError = null
+                )
+            )
+        }
+    }
+
+    fun validateAndSaveAiApiKey(
+        rawApiKey: String?,
+        provider: AiProvider,
+        modelName: String,
+        customEndpointUrl: String,
+        realtimeGrammarEnabled: Boolean
+    ) {
+        val service = aiService ?: run {
+            postToast("Servicio de IA no disponible en esta sesión")
+            return
+        }
+        aiKeyValidationJob?.cancel()
+        aiKeyValidationJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    aiState = state.aiState.copy(
+                        isValidatingKey = true,
+                        validationFeedback = null,
+                        validationError = null
+                    )
+                )
+            }
+            when (
+                val result = service.validateAndSaveApiKey(
+                    rawApiKey = rawApiKey,
+                    provider = provider,
+                    modelName = modelName,
+                    customEndpointUrl = customEndpointUrl,
+                    realtimeGrammarEnabled = realtimeGrammarEnabled
+                )
+            ) {
+                is AiResult.Success -> {
+                    lastLiveCheckedText = null
+                    _uiState.update { state ->
+                        state.copy(
+                            aiState = state.aiState.copy(
+                                config = result.data,
+                                isValidatingKey = false,
+                                validationFeedback = "Clave validada y guardada con cifrado local AES-256.",
+                                validationError = null,
+                                actionError = null
+                            )
+                        )
+                    }
+                    postToast("Asistente IA activado (${result.data.provider.labelEs})")
+                    val activeParagraphId = resolveActiveParagraphId()
+                    val activeText = _uiState.value.document.blocks
+                        .filterIsInstance<ParagraphBlock>()
+                        .firstOrNull { it.id == activeParagraphId }
+                        ?.plainText
+                    if (activeParagraphId != null && !activeText.isNullOrBlank()) {
+                        scheduleLiveGrammarCheck(activeParagraphId, activeText)
+                    }
+                }
+
+                is AiResult.Failure -> {
+                    val refreshed = service.loadConfig()
+                    _uiState.update { state ->
+                        state.copy(
+                            aiState = state.aiState.copy(
+                                config = refreshed,
+                                isValidatingKey = false,
+                                validationFeedback = null,
+                                validationError = result.error.userMessageEs
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun setAiRealtimeGrammarEnabled(enabled: Boolean) {
+        val service = aiService ?: return
+        val updated = service.updateRealtimeGrammarEnabled(enabled)
+        if (!enabled) {
+            liveGrammarJob?.cancel()
+            lastLiveCheckedText = null
+        }
+        _uiState.update { state ->
+            state.copy(
+                aiState = state.aiState.copy(
+                    config = updated,
+                    isLiveGrammarChecking = if (enabled) state.aiState.isLiveGrammarChecking else false,
+                    liveGrammarResult = if (enabled) state.aiState.liveGrammarResult else null,
+                    liveGrammarError = if (enabled) state.aiState.liveGrammarError else null
+                )
+            )
+        }
+        if (enabled && updated.isAiActive) {
+            val activeParagraphId = resolveActiveParagraphId()
+            val activeText = _uiState.value.document.blocks
+                .filterIsInstance<ParagraphBlock>()
+                .firstOrNull { it.id == activeParagraphId }
+                ?.plainText
+            if (activeParagraphId != null && !activeText.isNullOrBlank()) {
+                scheduleLiveGrammarCheck(activeParagraphId, activeText)
+            }
+        }
+    }
+
+    fun clearAiApiKey() {
+        aiKeyValidationJob?.cancel()
+        activeAiActionJob?.cancel()
+        liveGrammarJob?.cancel()
+        lastLiveCheckedText = null
+        val cleared = aiService?.clearApiKey() ?: _uiState.value.aiState.config.copy(
+            isKeyConfigured = false,
+            isKeyValidated = false,
+            maskedApiKey = "",
+            validatedAtEpochMs = null
+        )
+        _uiState.update { state ->
+            state.copy(
+                aiState = state.aiState.copy(
+                    config = cleared,
+                    isValidatingKey = false,
+                    validationFeedback = "Clave eliminada del almacén cifrado.",
+                    validationError = null,
+                    isProcessingAction = false,
+                    transformResult = null,
+                    grammarDialogResult = null,
+                    actionError = null,
+                    isLiveGrammarChecking = false,
+                    liveGrammarResult = null,
+                    liveGrammarError = null
+                )
+            )
+        }
+        postToast("Clave de API eliminada")
+    }
+
+    fun openAiAssistant(
+        initialAction: AiAssistAction = AiAssistAction.ImproveTone(AiToneStyle.FORMAL),
+        autoRun: Boolean = false
+    ) {
+        val config = aiService?.loadConfig() ?: _uiState.value.aiState.config
+        if (!config.isAiActive) {
+            _uiState.update { state ->
+                state.copy(
+                    activeDialog = EditorDialog.AiSettings,
+                    aiState = state.aiState.copy(
+                        config = config,
+                        validationError = "Activa y valida tu clave de API para desbloquear el Asistente IA."
+                    )
+                )
+            }
+            return
+        }
+
+        val target = captureActiveAiTextTarget()
+        _uiState.update { state ->
+            state.copy(
+                activeDialog = EditorDialog.AiAssistant,
+                isContextMenuVisible = false,
+                aiState = state.aiState.copy(
+                    config = config,
+                    selectedAction = initialAction,
+                    sourceParagraphId = target?.paragraphId,
+                    sourceRangeStart = target?.startOffset ?: 0,
+                    sourceRangeEnd = target?.endOffset ?: 0,
+                    sourceText = target?.text.orEmpty(),
+                    transformResult = null,
+                    grammarDialogResult = null,
+                    actionError = null,
+                    isProcessingAction = false
+                )
+            )
+        }
+        if (autoRun && !target?.text.isNullOrBlank()) {
+            runAiAssistantAction(initialAction, bypassCache = false)
+        }
+    }
+
+    fun runAiAssistantAction(
+        action: AiAssistAction,
+        bypassCache: Boolean = false
+    ) {
+        val service = aiService ?: return
+        val currentState = _uiState.value
+        val config = service.loadConfig()
+        if (!config.isAiActive) {
+            _uiState.update { state ->
+                state.copy(
+                    aiState = state.aiState.copy(
+                        config = config,
+                        isProcessingAction = false,
+                        actionError = AiServiceError.MissingApiKey
+                    )
+                )
+            }
+            return
+        }
+
+        var sourceParagraphId = currentState.aiState.sourceParagraphId
+        var sourceStart = currentState.aiState.sourceRangeStart
+        var sourceEnd = currentState.aiState.sourceRangeEnd
+        var sourceText = currentState.aiState.sourceText
+        if (sourceText.isBlank()) {
+            val freshTarget = captureActiveAiTextTarget()
+            sourceParagraphId = freshTarget?.paragraphId
+            sourceStart = freshTarget?.startOffset ?: 0
+            sourceEnd = freshTarget?.endOffset ?: 0
+            sourceText = freshTarget?.text.orEmpty()
+        }
+
+        if (sourceText.isBlank()) {
+            _uiState.update { state ->
+                state.copy(
+                    aiState = state.aiState.copy(
+                        selectedAction = action,
+                        isProcessingAction = false,
+                        actionError = AiServiceError.Unknown("Escribe o selecciona texto en el documento antes de ejecutar la IA.")
+                    )
+                )
+            }
+            return
+        }
+
+        val language = currentState.document.language
+        activeAiActionJob?.cancel()
+        activeAiActionJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    aiState = state.aiState.copy(
+                        config = config,
+                        selectedAction = action,
+                        sourceParagraphId = sourceParagraphId,
+                        sourceRangeStart = sourceStart,
+                        sourceRangeEnd = sourceEnd,
+                        sourceText = sourceText,
+                        isProcessingAction = true,
+                        actionError = null,
+                        transformResult = null,
+                        grammarDialogResult = null
+                    )
+                )
+            }
+
+            when (action) {
+                is AiAssistAction.ImproveTone -> {
+                    when (val res = service.improveTone(sourceText, action.tone, language, bypassCache)) {
+                        is AiResult.Success -> _uiState.update { state ->
+                            state.copy(
+                                aiState = state.aiState.copy(
+                                    isProcessingAction = false,
+                                    transformResult = res.data,
+                                    grammarDialogResult = null,
+                                    actionError = null
+                                )
+                            )
+                        }
+                        is AiResult.Failure -> handleAiActionFailure(res.error)
+                    }
+                }
+
+                is AiAssistAction.SmartRewrite -> {
+                    when (val res = service.smartRewrite(sourceText, action.mode, language, bypassCache)) {
+                        is AiResult.Success -> _uiState.update { state ->
+                            state.copy(
+                                aiState = state.aiState.copy(
+                                    isProcessingAction = false,
+                                    transformResult = res.data,
+                                    grammarDialogResult = null,
+                                    actionError = null
+                                )
+                            )
+                        }
+                        is AiResult.Failure -> handleAiActionFailure(res.error)
+                    }
+                }
+
+                AiAssistAction.GrammarCheck -> {
+                    val paragraphId = sourceParagraphId ?: resolveActiveParagraphId().orEmpty()
+                    when (val res = service.checkGrammarAndSpelling(paragraphId, sourceText, language, bypassCache)) {
+                        is AiResult.Success -> _uiState.update { state ->
+                            state.copy(
+                                aiState = state.aiState.copy(
+                                    isProcessingAction = false,
+                                    grammarDialogResult = res.data,
+                                    transformResult = null,
+                                    actionError = null
+                                )
+                            )
+                        }
+                        is AiResult.Failure -> handleAiActionFailure(res.error)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleAiActionFailure(error: AiServiceError) {
+        val refreshedConfig = aiService?.loadConfig() ?: _uiState.value.aiState.config
+        _uiState.update { state ->
+            state.copy(
+                aiState = state.aiState.copy(
+                    config = refreshedConfig,
+                    isProcessingAction = false,
+                    actionError = error
+                )
+            )
+        }
+    }
+
+    fun cancelActiveAiRequest() {
+        activeAiActionJob?.cancel()
+        _uiState.update { state ->
+            state.copy(aiState = state.aiState.copy(isProcessingAction = false))
+        }
+    }
+
+    fun applyAiResultToDocument(insertBelow: Boolean = false) {
+        val state = _uiState.value
+        val ai = state.aiState
+        val replacement = ai.transformResult?.resultText
+            ?: ai.grammarDialogResult?.correctedText
+            ?: return
+        val targetId = ai.sourceParagraphId ?: resolveActiveParagraphId() ?: return
+        val paragraph = state.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .firstOrNull { it.id == targetId } ?: return
+
+        if (insertBelow) {
+            val baseFormat = paragraph.runs.firstOrNull()?.format ?: state.activeFormat
+            val insertedBlock = ParagraphBlock(
+                styleType = ParagraphStyleType.NORMAL,
+                alignment = paragraph.alignment,
+                lineSpacing = paragraph.lineSpacing,
+                runs = listOf(TextRun(replacement, baseFormat))
+            )
+            mutateDocument { doc ->
+                val mutable = doc.blocks.toMutableList()
+                val idx = mutable.indexOfFirst { it.id == targetId }
+                if (idx >= 0) mutable.add(idx + 1, insertedBlock) else mutable.add(insertedBlock)
+                doc.copy(blocks = mutable)
+            }
+            _uiState.update { current ->
+                current.copy(
+                    activeDialog = EditorDialog.None,
+                    selection = ActiveSelection(
+                        blockId = insertedBlock.id,
+                        startOffset = replacement.length,
+                        endOffset = replacement.length
+                    ),
+                    selectionCommandEpoch = current.selectionCommandEpoch + 1,
+                    aiState = current.aiState.copy(
+                        transformResult = null,
+                        grammarDialogResult = null,
+                        actionError = null
+                    )
+                )
+            }
+            postToast("Texto generado por IA insertado debajo")
+            return
+        }
+
+        val currentText = paragraph.plainText
+        val start = ai.sourceRangeStart.coerceIn(0, currentText.length)
+        val end = ai.sourceRangeEnd.coerceIn(start, currentText.length)
+        val newParagraphText = if (end > start && end <= currentText.length) {
+            currentText.substring(0, start) + replacement + currentText.substring(end)
+        } else {
+            replacement
+        }
+        val newCursorOffset = if (end > start) start + replacement.length else newParagraphText.length
+        val preserveFormat = FormattingEngine.extractFormatForSelection(paragraph, start, end.coerceAtLeast(start))
+
+        mutateDocument { doc ->
+            doc.copy(blocks = doc.blocks.map { blk ->
+                if (blk is ParagraphBlock && blk.id == targetId) {
+                    FormattingEngine.updateParagraphText(
+                        paragraph = blk,
+                        newText = newParagraphText,
+                        activeTypingFormat = preserveFormat,
+                        newCursorOffset = newCursorOffset
+                    )
+                } else blk
+            })
+        }
+
+        lastLiveCheckedText = newParagraphText
+        _uiState.update { current ->
+            current.copy(
+                activeDialog = EditorDialog.None,
+                selection = ActiveSelection(
+                    blockId = targetId,
+                    startOffset = newCursorOffset,
+                    endOffset = newCursorOffset
+                ),
+                selectionCommandEpoch = current.selectionCommandEpoch + 1,
+                aiState = current.aiState.copy(
+                    transformResult = null,
+                    grammarDialogResult = null,
+                    actionError = null,
+                    liveGrammarResult = if (current.aiState.liveGrammarResult?.sourceParagraphId == targetId) {
+                        null
+                    } else {
+                        current.aiState.liveGrammarResult
+                    }
+                )
+            )
+        }
+        postToast("Sugerencia de IA aplicada")
+    }
+
+    private fun scheduleLiveGrammarCheck(blockId: String, text: String) {
+        val service = aiService ?: return
+        val config = _uiState.value.aiState.config
+        if (!config.isAiActive || !config.realtimeGrammarEnabled) return
+
+        liveGrammarJob?.cancel()
+        val trimmed = text.trim()
+        if (trimmed.length < 12 || trimmed == lastLiveCheckedText) {
+            if (trimmed.length < 12) {
+                _uiState.update { state ->
+                    state.copy(
+                        aiState = state.aiState.copy(
+                            isLiveGrammarChecking = false,
+                            liveGrammarResult = null,
+                            liveGrammarError = null
+                        )
+                    )
+                }
+            }
+            return
+        }
+
+        val language = _uiState.value.document.language
+        liveGrammarJob = viewModelScope.launch {
+            delay(liveGrammarDebounceMs)
+            // Verify paragraph text hasn't changed during debounce window
+            val currentText = _uiState.value.document.blocks
+                .filterIsInstance<ParagraphBlock>()
+                .firstOrNull { it.id == blockId }
+                ?.plainText ?: return@launch
+            if (currentText != text) return@launch
+
+            _uiState.update { state ->
+                state.copy(aiState = state.aiState.copy(isLiveGrammarChecking = true, liveGrammarError = null))
+            }
+
+            when (val result = service.checkGrammarAndSpelling(blockId, text, language, bypassCache = false)) {
+                is AiResult.Success -> {
+                    val latestText = _uiState.value.document.blocks
+                        .filterIsInstance<ParagraphBlock>()
+                        .firstOrNull { it.id == blockId }
+                        ?.plainText
+                    if (latestText != text) {
+                        _uiState.update { state ->
+                            state.copy(aiState = state.aiState.copy(isLiveGrammarChecking = false))
+                        }
+                        return@launch
+                    }
+                    lastLiveCheckedText = text.trim()
+                    val grammarResult = result.data
+                    _uiState.update { state ->
+                        state.copy(
+                            aiState = state.aiState.copy(
+                                isLiveGrammarChecking = false,
+                                liveGrammarResult = grammarResult.takeIf { it.issues.isNotEmpty() },
+                                liveGrammarError = null
+                            )
+                        )
+                    }
+                }
+
+                is AiResult.Failure -> {
+                    val refreshed = service.loadConfig()
+                    _uiState.update { state ->
+                        state.copy(
+                            aiState = state.aiState.copy(
+                                config = refreshed,
+                                isLiveGrammarChecking = false,
+                                liveGrammarError = if (result.error.requiresKeyAttention) {
+                                    result.error.userMessageEs
+                                } else {
+                                    null
+                                }
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun applySingleLiveGrammarIssue(issueId: String) {
+        val grammar = _uiState.value.aiState.liveGrammarResult ?: return
+        val issue = grammar.issues.firstOrNull { it.id == issueId } ?: return
+        val paragraph = _uiState.value.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .firstOrNull { it.id == grammar.sourceParagraphId } ?: return
+
+        val currentText = paragraph.plainText
+        val idx = currentText.indexOf(issue.originalFragment)
+        if (idx < 0) {
+            dismissLiveGrammarIssue(issueId)
+            return
+        }
+        val updatedText = currentText.replaceRange(idx, idx + issue.originalFragment.length, issue.suggestedReplacement)
+        val cursorOffset = idx + issue.suggestedReplacement.length
+        val fmt = FormattingEngine.extractFormatForSelection(paragraph, idx, idx + issue.originalFragment.length)
+
+        mutateDocument { doc ->
+            doc.copy(blocks = doc.blocks.map { blk ->
+                if (blk is ParagraphBlock && blk.id == paragraph.id) {
+                    FormattingEngine.updateParagraphText(
+                        paragraph = blk,
+                        newText = updatedText,
+                        activeTypingFormat = fmt,
+                        newCursorOffset = cursorOffset
+                    )
+                } else blk
+            })
+        }
+
+        val remainingIssues = grammar.issues.filterNot { it.id == issueId }
+        lastLiveCheckedText = updatedText.trim()
+        _uiState.update { state ->
+            state.copy(
+                selection = ActiveSelection(
+                    blockId = paragraph.id,
+                    startOffset = cursorOffset,
+                    endOffset = cursorOffset
+                ),
+                selectionCommandEpoch = state.selectionCommandEpoch + 1,
+                aiState = state.aiState.copy(
+                    liveGrammarResult = if (remainingIssues.isEmpty()) {
+                        null
+                    } else {
+                        grammar.copy(sourceText = updatedText, issues = remainingIssues)
+                    }
+                )
+            )
+        }
+        postToast("Corrección aplicada: \"${issue.suggestedReplacement}\"")
+    }
+
+    fun applyAllLiveGrammarCorrections() {
+        val grammar = _uiState.value.aiState.liveGrammarResult ?: return
+        val paragraph = _uiState.value.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .firstOrNull { it.id == grammar.sourceParagraphId } ?: return
+        val corrected = grammar.correctedText
+        val fmt = paragraph.runs.firstOrNull()?.format ?: _uiState.value.activeFormat
+
+        mutateDocument { doc ->
+            doc.copy(blocks = doc.blocks.map { blk ->
+                if (blk is ParagraphBlock && blk.id == paragraph.id) {
+                    FormattingEngine.updateParagraphText(
+                        paragraph = blk,
+                        newText = corrected,
+                        activeTypingFormat = fmt,
+                        newCursorOffset = corrected.length
+                    )
+                } else blk
+            })
+        }
+
+        lastLiveCheckedText = corrected.trim()
+        _uiState.update { state ->
+            state.copy(
+                selection = ActiveSelection(
+                    blockId = paragraph.id,
+                    startOffset = corrected.length,
+                    endOffset = corrected.length
+                ),
+                selectionCommandEpoch = state.selectionCommandEpoch + 1,
+                aiState = state.aiState.copy(liveGrammarResult = null, liveGrammarError = null)
+            )
+        }
+        postToast("Se aplicaron todas las correcciones ortográficas y gramaticales")
+    }
+
+    fun dismissLiveGrammarIssue(issueId: String) {
+        _uiState.update { state ->
+            val current = state.aiState.liveGrammarResult ?: return@update state
+            val remaining = current.issues.filterNot { it.id == issueId }
+            state.copy(
+                aiState = state.aiState.copy(
+                    liveGrammarResult = if (remaining.isEmpty()) null else current.copy(issues = remaining)
+                )
+            )
+        }
+    }
+
+    fun dismissLiveGrammarBanner() {
+        _uiState.update { state ->
+            state.copy(
+                aiState = state.aiState.copy(
+                    liveGrammarResult = null,
+                    liveGrammarError = null
+                )
+            )
+        }
+    }
+
+    private data class AiTextTarget(
+        val paragraphId: String,
+        val startOffset: Int,
+        val endOffset: Int,
+        val text: String
+    )
+
+    private fun captureActiveAiTextTarget(): AiTextTarget? {
+        val state = _uiState.value
+        val targetId = resolveActiveParagraphId() ?: return null
+        val paragraph = state.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .firstOrNull { it.id == targetId } ?: return null
+        val fullText = paragraph.plainText
+        val start = minOf(state.selection.startOffset, state.selection.endOffset).coerceIn(0, fullText.length)
+        val end = maxOf(state.selection.startOffset, state.selection.endOffset).coerceIn(0, fullText.length)
+        return if (end > start) {
+            AiTextTarget(
+                paragraphId = paragraph.id,
+                startOffset = start,
+                endOffset = end,
+                text = fullText.substring(start, end)
+            )
+        } else {
+            AiTextTarget(
+                paragraphId = paragraph.id,
+                startOffset = 0,
+                endOffset = fullText.length,
+                text = fullText
+            )
+        }
+    }
+
     class Factory(
         private val repository: DocumentRepository,
         private val initialDarkMode: Boolean = false,
         private val onPersistDarkMode: (Boolean) -> Unit = {},
         private val docxService: DocxService? = null,
         private val autosaveService: AutosaveService? = null,
-        private val storageFolderService: StorageFolderService? = null
+        private val storageFolderService: StorageFolderService? = null,
+        private val aiService: AiWritingAssistantEngine? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
@@ -2745,7 +3750,8 @@ class EditorViewModel(
                 savedStateHandle = extras.createSavedStateHandle(),
                 docxService = docxService,
                 autosaveService = autosaveService,
-                storageFolderService = storageFolderService
+                storageFolderService = storageFolderService,
+                aiService = aiService
             ) as T
         }
 
@@ -2757,7 +3763,8 @@ class EditorViewModel(
                 onPersistDarkMode = onPersistDarkMode,
                 docxService = docxService,
                 autosaveService = autosaveService,
-                storageFolderService = storageFolderService
+                storageFolderService = storageFolderService,
+                aiService = aiService
             ) as T
         }
     }

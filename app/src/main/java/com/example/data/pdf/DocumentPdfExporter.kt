@@ -47,6 +47,7 @@ import com.example.domain.model.ImageBlock
 import com.example.domain.model.ImageWrapMode
 import com.example.domain.model.ListStyleType
 import com.example.domain.model.PageBreakBlock
+import com.example.domain.model.PageNumberPosition
 import com.example.domain.model.PageOrientation
 import com.example.domain.model.PageSizePreset
 import com.example.domain.model.ParagraphBlock
@@ -88,7 +89,7 @@ data class GeneratedPdfResult(
     val fileSizeBytes: Long
 )
 
-private data class PdfMarginsPt(
+internal data class PdfMarginsPt(
     val left: Float,
     val right: Float,
     val top: Float,
@@ -168,8 +169,9 @@ object DocumentPdfExporter {
         val (pageWidth, pageHeight) = resolvePdfPageSizePt(setup.pageSize, setup.orientation)
 
         val margins = resolveMarginsPt(document, options.marginOption)
-        val headerBandPt = if (options.showHeader && options.headerText.isNotBlank()) 24f else 0f
-        val footerBandPt = if (options.showFooter || options.showPageNumbers) 24f else 0f
+        val isTopRightPageNum = setup.showPageNumbers && setup.pageNumberPosition == PageNumberPosition.TOP_RIGHT
+        val headerBandPt = if ((options.showHeader && options.headerText.isNotBlank()) || isTopRightPageNum) 24f else 0f
+        val footerBandPt = if (options.showFooter || (options.showPageNumbers && !isTopRightPageNum)) 24f else 0f
 
         val contentLeft = margins.left
         val contentTop = margins.top + headerBandPt
@@ -350,16 +352,32 @@ object DocumentPdfExporter {
                 }
                 canvas.drawColor(bgColor)
 
-                // Optional Header
-                if (options.showHeader && options.headerText.isNotBlank()) {
-                    drawHeader(
-                        canvas = canvas,
-                        text = options.headerText,
-                        left = contentLeft,
-                        right = pageWidth - margins.right,
-                        baselineY = margins.top + 10f,
-                        typeface = headerFooterTypeface
-                    )
+                // Optional Header & APA 7 Top-Right Page Number
+                if ((options.showHeader && options.headerText.isNotBlank()) || isTopRightPageNum) {
+                    if (options.showHeader && options.headerText.isNotBlank()) {
+                        drawHeader(
+                            canvas = canvas,
+                            text = options.headerText,
+                            left = contentLeft,
+                            right = pageWidth - margins.right,
+                            baselineY = margins.top + 10f,
+                            typeface = headerFooterTypeface
+                        )
+                    }
+                    if (isTopRightPageNum && options.showPageNumbers) {
+                        val pageNumPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            typeface = headerFooterTypeface
+                            textSize = 11f
+                            color = 0xFF1A1C20.toInt()
+                            textAlign = Paint.Align.RIGHT
+                        }
+                        canvas.drawText(
+                            pageNumber.toString(),
+                            pageWidth - margins.right,
+                            margins.top + 10f,
+                            pageNumPaint
+                        )
+                    }
                 }
 
                 // LAYER 1 (PDF): Behind-Text Images (watermarks & background art drawn underneath text)
@@ -471,12 +489,12 @@ object DocumentPdfExporter {
                         )
                     }
 
-                // Optional Footer & Page Numbers
-                if (options.showFooter || options.showPageNumbers) {
+                // Optional Footer & Bottom Page Numbers
+                if (options.showFooter || (options.showPageNumbers && !isTopRightPageNum)) {
                     drawFooter(
                         canvas = canvas,
                         footerText = if (options.showFooter) options.footerText else "",
-                        pageLabel = if (options.showPageNumbers) "Página $pageNumber de $totalPages" else "",
+                        pageLabel = if (options.showPageNumbers && !isTopRightPageNum) "Página $pageNumber de $totalPages" else "",
                         left = contentLeft,
                         right = pageWidth - margins.right,
                         baselineY = pageHeight - margins.bottom + 14f,
@@ -633,7 +651,7 @@ object DocumentPdfExporter {
         printManager.print(jobName, adapter, printAttributes)
     }
 
-    private fun resolveMarginsPt(document: DocumentModel, option: PdfMarginOption): PdfMarginsPt {
+    internal fun resolveMarginsPt(document: DocumentModel, option: PdfMarginOption): PdfMarginsPt {
         val setup = document.pageSetup
         val scale = setup.pageSize.marginScaleFactor
         val ptPerCm = com.example.domain.model.PageSetup.POINTS_PER_CM

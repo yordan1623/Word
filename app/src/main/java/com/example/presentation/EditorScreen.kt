@@ -79,6 +79,11 @@ import com.example.presentation.reading.FocusModeFloatingBar
 import com.example.presentation.reading.ReadingModeView
 import com.example.presentation.responsive.ResponsiveLayoutMetrics
 import com.example.presentation.responsive.TabletWorkspaceSidePanel
+import com.example.presentation.academic.AcademicSetupDialog
+import com.example.presentation.academic.CitationManagerDialog
+import com.example.presentation.ai.AiAssistantDialog
+import com.example.presentation.ai.AiSettingsDialog
+import com.example.presentation.ai.LiveAiGrammarBar
 import com.example.presentation.ribbon.RibbonActions
 import com.example.presentation.ribbon.WordRibbonBar
 import com.example.presentation.start.WordStartScreen
@@ -86,6 +91,7 @@ import com.example.presentation.state.AppScreen
 import com.example.presentation.state.EditorDialog
 import com.example.presentation.state.EditorWorkspaceMode
 import com.example.presentation.templates.TemplateSelectorDialog
+import com.example.presentation.tramites.PeruvianFormWizardDialog
 import com.example.presentation.viewmodel.EditorViewModel
 import com.example.presentation.voice.VoiceDictationHud
 import com.example.presentation.voice.rememberVoiceDictationSession
@@ -299,6 +305,18 @@ fun EditorScreen(
             onToggleSearchBar = viewModel::toggleSearchBar,
             onRunProofing = viewModel::runProofing,
             onOpenLanguagePicker = { viewModel.openDialog(EditorDialog.LanguagePicker) },
+            onOpenAcademicSetup = {
+                viewModel.openAcademicSetupDialog(createNewDocument = false)
+            },
+            onOpenCitationManager = { viewModel.openDialog(EditorDialog.CitationManager) },
+            onInsertQuickCitation = { sourceId -> viewModel.insertCitationAtCursor(sourceId) },
+            onMoveActiveParagraph = viewModel::moveActiveParagraph,
+            onTogglePageNumbers = viewModel::togglePageNumbers,
+            onOpenAiSettings = viewModel::openAiSettings,
+            onLaunchAiAction = { action ->
+                viewModel.openAiAssistant(initialAction = action, autoRun = true)
+            },
+            onToggleAiRealtimeGrammar = viewModel::setAiRealtimeGrammarEnabled,
             onSelectViewMode = viewModel::setViewMode,
             onToggleRulers = viewModel::toggleRulers,
             onToggleReadingMode = viewModel::toggleReadingMode,
@@ -378,13 +396,28 @@ fun EditorScreen(
                         hasActiveDocument = !uiState.isLoading && uiState.document.blocks.isNotEmpty(),
                         onSearchQueryChange = viewModel::updateLibrarySearch,
                         onCreateFromTemplate = viewModel::createDocumentFromTemplate,
+                        onOpenPeruvianForm = { formType ->
+                            viewModel.openDialog(EditorDialog.PeruvianFormWizard(formType))
+                        },
+                        onCreateAcademicDocument = { style ->
+                            viewModel.openDialog(
+                                EditorDialog.AcademicSetup(
+                                    createNewDocument = true,
+                                    initialStyle = style
+                                )
+                            )
+                        },
                         onImportDocx = launchDocxImport,
                         onRecoverDraft = viewModel::recoverAutosaveDraft,
                         onDismissDraft = viewModel::dismissAutosaveDraft,
                         onOpenDocument = viewModel::openDocumentById,
                         onTogglePin = viewModel::togglePinDocument,
                         onDeleteDocument = viewModel::deleteDocumentById,
-                        onReturnToEditor = viewModel::returnToEditor
+                        onReturnToEditor = viewModel::returnToEditor,
+                        aiState = uiState.aiState,
+                        onValidateAndSaveAiKey = viewModel::validateAndSaveAiApiKey,
+                        onToggleAiRealtimeGrammar = viewModel::setAiRealtimeGrammarEnabled,
+                        onClearAiApiKey = viewModel::clearAiApiKey
                     )
                 }
 
@@ -460,7 +493,9 @@ fun EditorScreen(
                                                     showSidePanelToggle = metrics.showEditorSidePanelCapable,
                                                     isSidePanelOpen = uiState.isTabletSidePanelVisible,
                                                     isCompactLandscape = metrics.useCompactRibbonChrome,
-                                                    onToggleSidePanel = viewModel::toggleTabletSidePanel
+                                                    onToggleSidePanel = viewModel::toggleTabletSidePanel,
+                                                    isAiActive = uiState.aiState.config.isAiActive,
+                                                    onOpenAi = { viewModel.openAiAssistant(autoRun = false) }
                                                 )
 
                                                 WordRibbonBar(
@@ -584,6 +619,17 @@ fun EditorScreen(
                                                         .padding(bottom = 12.dp)
                                                 )
                                             }
+                                        }
+
+                                        if (!isFocusMode) {
+                                            LiveAiGrammarBar(
+                                                aiState = uiState.aiState,
+                                                onApplyIssue = viewModel::applySingleLiveGrammarIssue,
+                                                onDismissIssue = viewModel::dismissLiveGrammarIssue,
+                                                onApplyAll = viewModel::applyAllLiveGrammarCorrections,
+                                                onDismissBanner = viewModel::dismissLiveGrammarBanner,
+                                                onOpenSettings = viewModel::openAiSettings
+                                            )
                                         }
 
                                         AnimatedVisibility(
@@ -767,6 +813,52 @@ fun EditorScreen(
             documentTitle = dialog.documentTitle,
             warnings = dialog.warnings,
             backupFileName = dialog.backupFileName,
+            onDismiss = viewModel::dismissDialog
+        )
+        is EditorDialog.PeruvianFormWizard -> PeruvianFormWizardDialog(
+            formType = dialog.formType,
+            onGenerateDocument = viewModel::createPeruvianFormDocument,
+            onDismiss = viewModel::dismissDialog
+        )
+        is EditorDialog.AcademicSetup -> AcademicSetupDialog(
+            createNewDocument = dialog.createNewDocument,
+            initialStyle = dialog.initialStyle,
+            currentDocumentTitle = uiState.document.title,
+            initialCoverPage = uiState.document.academicConfig.coverPage,
+            initialIncludeCoverPage = uiState.document.academicConfig.includeCoverPage,
+            onConfirm = { style, title, coverPage, includeCover ->
+                if (dialog.createNewDocument) {
+                    viewModel.createAcademicDocument(style, title, coverPage, includeCover)
+                } else {
+                    viewModel.configureAcademicFormat(style, coverPage, includeCover)
+                }
+            },
+            onDismiss = viewModel::dismissDialog
+        )
+        EditorDialog.CitationManager -> CitationManagerDialog(
+            document = uiState.document,
+            onChangeAcademicStyle = viewModel::switchAcademicStyleQuick,
+            onSaveSource = viewModel::upsertAcademicSource,
+            onDeleteSource = viewModel::deleteAcademicSource,
+            onInsertCitation = viewModel::insertCitationAtCursor,
+            onRemoveCitationOccurrence = viewModel::removeCitationOccurrence,
+            onMoveParagraphBlock = viewModel::moveParagraphBlock,
+            onDismiss = viewModel::dismissDialog
+        )
+        EditorDialog.AiSettings -> AiSettingsDialog(
+            aiState = uiState.aiState,
+            onValidateAndSave = viewModel::validateAndSaveAiApiKey,
+            onToggleRealtimeGrammar = viewModel::setAiRealtimeGrammarEnabled,
+            onClearApiKey = viewModel::clearAiApiKey,
+            onDismiss = viewModel::dismissDialog
+        )
+        EditorDialog.AiAssistant -> AiAssistantDialog(
+            aiState = uiState.aiState,
+            onRunAction = viewModel::runAiAssistantAction,
+            onCancelRequest = viewModel::cancelActiveAiRequest,
+            onApplyReplace = { viewModel.applyAiResultToDocument(insertBelow = false) },
+            onApplyInsertBelow = { viewModel.applyAiResultToDocument(insertBelow = true) },
+            onOpenSettings = viewModel::openAiSettings,
             onDismiss = viewModel::dismissDialog
         )
     }

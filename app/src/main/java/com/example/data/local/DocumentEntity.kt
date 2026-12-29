@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -21,7 +22,8 @@ data class DocumentEntity(
     val pageCount: Int = 1,
     val tableCount: Int = 0,
     val isPinned: Boolean = false,
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
+    @ColumnInfo(defaultValue = "NONE") val academicFormat: String = "NONE",
     val payloadJson: String,
     val createdAt: Long,
     val updatedAt: Long

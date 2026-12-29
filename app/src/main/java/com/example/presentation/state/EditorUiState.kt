@@ -2,6 +2,13 @@ package com.example.presentation.state
 
 import com.example.data.autosave.AutosaveDraftEntry
 import com.example.data.storage.SavedFolderInfo
+import com.example.domain.model.AcademicFormatStyle
+import com.example.domain.model.AiAssistAction
+import com.example.domain.model.AiConfigSnapshot
+import com.example.domain.model.AiGrammarResult
+import com.example.domain.model.AiServiceError
+import com.example.domain.model.AiToneStyle
+import com.example.domain.model.AiTransformResult
 import com.example.domain.model.DocumentModel
 import com.example.domain.model.DocumentPage
 import com.example.domain.model.DocumentRevisionSummary
@@ -9,6 +16,7 @@ import com.example.domain.model.DocumentStats
 import com.example.domain.model.DocumentSummary
 import com.example.domain.model.ListStyleType
 import com.example.domain.model.ParagraphStyleType
+import com.example.domain.model.PeruvianFormType
 import com.example.domain.model.ProofingIssue
 import com.example.domain.model.SearchMatch
 import com.example.domain.model.TextAlignment
@@ -42,7 +50,9 @@ enum class RibbonTab(val labelEs: String, val tag: String) {
     HOME("Inicio", "tab_home"),
     INSERT("Insertar", "tab_insert"),
     DESIGN("Diseño", "tab_design"),
+    REFERENCES("Referencias", "tab_references"),
     REVIEW("Revisar", "tab_review"),
+    AI_ASSISTANT("IA", "tab_ai"),
     VIEW("Vista", "tab_view")
 }
 
@@ -79,7 +89,34 @@ sealed interface EditorDialog {
         val warnings: List<String>,
         val backupFileName: String? = null
     ) : EditorDialog
+    data class PeruvianFormWizard(val formType: PeruvianFormType) : EditorDialog
+    data class AcademicSetup(
+        val createNewDocument: Boolean = false,
+        val initialStyle: AcademicFormatStyle = AcademicFormatStyle.APA_7
+    ) : EditorDialog
+    data object CitationManager : EditorDialog
+    data object AiSettings : EditorDialog
+    data object AiAssistant : EditorDialog
 }
+
+data class AiAssistantUiState(
+    val config: AiConfigSnapshot = AiConfigSnapshot(),
+    val isValidatingKey: Boolean = false,
+    val validationFeedback: String? = null,
+    val validationError: String? = null,
+    val isProcessingAction: Boolean = false,
+    val selectedAction: AiAssistAction = AiAssistAction.ImproveTone(AiToneStyle.FORMAL),
+    val sourceParagraphId: String? = null,
+    val sourceRangeStart: Int = 0,
+    val sourceRangeEnd: Int = 0,
+    val sourceText: String = "",
+    val transformResult: AiTransformResult? = null,
+    val grammarDialogResult: AiGrammarResult? = null,
+    val actionError: AiServiceError? = null,
+    val isLiveGrammarChecking: Boolean = false,
+    val liveGrammarResult: AiGrammarResult? = null,
+    val liveGrammarError: String? = null
+)
 
 enum class TabletSidePanelTab(val labelEs: String) {
     OUTLINE("Esquema"),
@@ -131,6 +168,7 @@ data class EditorUiState(
     val focusReplaceFieldEpoch: Long = 0L,
     val isDictating: Boolean = false,
     val toggleDictationEpoch: Long = 0L,
+    val aiState: AiAssistantUiState = AiAssistantUiState(),
     val activeDialog: EditorDialog = EditorDialog.None,
     val statusToast: String? = null
 )

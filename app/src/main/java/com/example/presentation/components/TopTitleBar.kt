@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
@@ -71,6 +72,8 @@ fun TopTitleBar(
     isSidePanelOpen: Boolean = false,
     isCompactLandscape: Boolean = false,
     onToggleSidePanel: () -> Unit = {},
+    isAiActive: Boolean = false,
+    onOpenAi: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalWordPalette.current
@@ -192,8 +195,21 @@ fun TopTitleBar(
             }
         }
 
-        // Right Quick Actions: Voice Dictation + Dark Mode Toggle + Local Document Library
+        // Right Quick Actions: AI Assistant + Voice Dictation + Dark Mode Toggle + Local Document Library
         Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = onOpenAi,
+                modifier = Modifier.testTag("qat_ai_assistant_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AutoAwesome,
+                    contentDescription = stringResource(
+                        if (isAiActive) R.string.cd_ai_assistant else R.string.cd_ai_settings
+                    ),
+                    tint = if (isAiActive) AccentSaveSuccess else WordBlueOnPrimary.copy(alpha = 0.78f),
+                    modifier = Modifier.size(19.dp)
+                )
+            }
             IconButton(
                 onClick = onToggleDictation,
                 modifier = Modifier.testTag("qat_voice_dictation_button")

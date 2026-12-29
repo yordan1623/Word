@@ -38,8 +38,11 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.PushPin
@@ -79,12 +83,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.autosave.AutosaveDraftEntry
+import com.example.domain.model.AcademicFormatStyle
+import com.example.domain.model.AiProvider
 import com.example.domain.model.DocumentSummary
 import com.example.domain.model.DocumentTemplateCatalog
 import com.example.domain.model.DocumentTemplateSpec
+import com.example.domain.model.PeruvianFormType
 import com.example.domain.model.TemplateCategory
 import com.example.domain.model.TemplatePreviewStyle
+import com.example.presentation.ai.AiSettingsPanelContent
 import com.example.presentation.responsive.ResponsiveLayoutMetrics
+import com.example.presentation.state.AiAssistantUiState
+import com.example.presentation.tramites.PeruvianFormsSection
 import com.example.ui.theme.RibbonActiveBg
 import com.example.ui.theme.RibbonActiveBorder
 import com.example.ui.theme.RibbonBorder
@@ -110,6 +120,8 @@ fun WordStartScreen(
     hasActiveDocument: Boolean,
     onSearchQueryChange: (String) -> Unit,
     onCreateFromTemplate: (DocumentTemplateSpec) -> Unit,
+    onOpenPeruvianForm: (PeruvianFormType) -> Unit = {},
+    onCreateAcademicDocument: (AcademicFormatStyle) -> Unit = {},
     onImportDocx: () -> Unit = {},
     onRecoverDraft: (String) -> Unit = {},
     onDismissDraft: (String) -> Unit = {},
@@ -117,6 +129,10 @@ fun WordStartScreen(
     onTogglePin: (String, Boolean) -> Unit,
     onDeleteDocument: (String) -> Unit,
     onReturnToEditor: () -> Unit,
+    aiState: AiAssistantUiState = AiAssistantUiState(),
+    onValidateAndSaveAiKey: (String?, AiProvider, String, String, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onToggleAiRealtimeGrammar: (Boolean) -> Unit = {},
+    onClearAiApiKey: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var activeSection by rememberSaveable { mutableStateOf(StartNavSection.HOME) }
@@ -196,6 +212,8 @@ fun WordStartScreen(
                                     recentFilter = recentFilter,
                                     onSelectRecentFilter = { recentFilter = it },
                                     onCreateFromTemplate = onCreateFromTemplate,
+                                    onOpenTramites = { activeSection = StartNavSection.TRAMITES },
+                                    onCreateAcademicDocument = onCreateAcademicDocument,
                                     onImportDocx = onImportDocx,
                                     onRecoverDraft = onRecoverDraft,
                                     onDismissDraft = onDismissDraft,
@@ -215,6 +233,8 @@ fun WordStartScreen(
                                     recentFilter = recentFilter,
                                     onSelectRecentFilter = { recentFilter = it },
                                     onCreateFromTemplate = onCreateFromTemplate,
+                                    onOpenTramites = { activeSection = StartNavSection.TRAMITES },
+                                    onCreateAcademicDocument = onCreateAcademicDocument,
                                     onImportDocx = onImportDocx,
                                     onRecoverDraft = onRecoverDraft,
                                     onDismissDraft = onDismissDraft,
@@ -226,12 +246,18 @@ fun WordStartScreen(
                             }
                         }
 
+                        StartNavSection.TRAMITES -> PeruvianFormsSection(
+                            columns = if (metrics.widthDp >= 640f) 2 else 1,
+                            onSelectForm = onOpenPeruvianForm
+                        )
+
                         StartNavSection.NEW -> NewTemplateGalleryContent(
                             gridColumns = metrics.startTemplateColumns,
                             templates = filteredTemplates,
                             selectedCategory = selectedCategory,
                             onSelectCategory = { selectedCategory = it },
-                            onCreateFromTemplate = onCreateFromTemplate
+                            onCreateFromTemplate = onCreateFromTemplate,
+                            onCreateAcademicDocument = onCreateAcademicDocument
                         )
 
                         StartNavSection.OPEN -> OpenExplorerContent(
@@ -250,6 +276,21 @@ fun WordStartScreen(
                                 onCreateFromTemplate(DocumentTemplateCatalog.templates.first())
                             }
                         )
+
+                        StartNavSection.AI_SETTINGS -> Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            AiSettingsPanelContent(
+                                aiState = aiState,
+                                onValidateAndSave = onValidateAndSaveAiKey,
+                                onToggleRealtimeGrammar = onToggleAiRealtimeGrammar,
+                                onClearApiKey = onClearAiApiKey
+                            )
+                        }
                     }
                 }
             }
@@ -266,8 +307,10 @@ private fun StartTopHeader(
 ) {
     val heading = when (activeSection) {
         StartNavSection.HOME -> "Inicio"
+        StartNavSection.TRAMITES -> "Trámites"
         StartNavSection.NEW -> "Nuevo documento"
         StartNavSection.OPEN -> "Abrir desde almacenamiento local"
+        StartNavSection.AI_SETTINGS -> "Ajustes de API de IA"
     }
 
     val searchField: @Composable (Modifier) -> Unit = { fieldModifier ->
@@ -368,6 +411,8 @@ private fun TwoPaneTabletHomeDashboard(
     recentFilter: RecentFilterTab,
     onSelectRecentFilter: (RecentFilterTab) -> Unit,
     onCreateFromTemplate: (DocumentTemplateSpec) -> Unit,
+    onOpenTramites: () -> Unit,
+    onCreateAcademicDocument: (AcademicFormatStyle) -> Unit,
     onImportDocx: () -> Unit,
     onRecoverDraft: (String) -> Unit,
     onDismissDraft: (String) -> Unit,
@@ -396,6 +441,8 @@ private fun TwoPaneTabletHomeDashboard(
             item(span = { GridItemSpan(gridColumns) }) {
                 FeaturedQuickActionsRow(
                     onCreateBlank = { onCreateFromTemplate(blankSpec) },
+                    onOpenTramites = onOpenTramites,
+                    onCreateAcademicDocument = onCreateAcademicDocument,
                     onImportDocx = onImportDocx
                 )
             }
@@ -520,6 +567,8 @@ private fun HomeDashboardContent(
     recentFilter: RecentFilterTab,
     onSelectRecentFilter: (RecentFilterTab) -> Unit,
     onCreateFromTemplate: (DocumentTemplateSpec) -> Unit,
+    onOpenTramites: () -> Unit,
+    onCreateAcademicDocument: (AcademicFormatStyle) -> Unit,
     onImportDocx: () -> Unit,
     onRecoverDraft: (String) -> Unit,
     onDismissDraft: (String) -> Unit,
@@ -537,10 +586,12 @@ private fun HomeDashboardContent(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Featured Blank Document + Import .docx Quick Action Banner
+        // Featured Blank Document + Import .docx + Trámites & Academic Quick Actions
         item(span = { GridItemSpan(gridColumns) }) {
             FeaturedQuickActionsRow(
                 onCreateBlank = { onCreateFromTemplate(blankSpec) },
+                onOpenTramites = onOpenTramites,
+                onCreateAcademicDocument = onCreateAcademicDocument,
                 onImportDocx = onImportDocx
             )
         }
@@ -662,7 +713,8 @@ private fun NewTemplateGalleryContent(
     templates: List<DocumentTemplateSpec>,
     selectedCategory: TemplateCategory,
     onSelectCategory: (TemplateCategory) -> Unit,
-    onCreateFromTemplate: (DocumentTemplateSpec) -> Unit
+    onCreateFromTemplate: (DocumentTemplateSpec) -> Unit,
+    onCreateAcademicDocument: (AcademicFormatStyle) -> Unit
 ) {
     LazyVerticalGrid(
         columns = GridCells.Fixed(gridColumns),
@@ -671,6 +723,9 @@ private fun NewTemplateGalleryContent(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item(span = { GridItemSpan(gridColumns) }) {
+            AcademicQuickStartStrip(onCreateAcademicDocument = onCreateAcademicDocument)
+        }
         item(span = { GridItemSpan(gridColumns) }) {
             CategoryChipRow(
                 selectedCategory = selectedCategory,
@@ -791,10 +846,47 @@ private fun OpenExplorerContent(
 @Composable
 private fun FeaturedQuickActionsRow(
     onCreateBlank: () -> Unit,
+    onOpenTramites: () -> Unit,
+    onCreateAcademicDocument: (AcademicFormatStyle) -> Unit,
     onImportDocx: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FeaturedBlankBanner(onClick = onCreateBlank)
+
+        // Quick-access Academic Formats (APA 7 & Vancouver) + Peruvian Trámites
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            QuickFeatureMiniCard(
+                title = "Trámites",
+                subtitle = "Solicitud, Poder, DJ, CV",
+                icon = Icons.AutoMirrored.Filled.Assignment,
+                accentColor = Color(0xFF0F766E),
+                testTag = "start_quick_tramites",
+                onClick = onOpenTramites,
+                modifier = Modifier.weight(1f)
+            )
+            QuickFeatureMiniCard(
+                title = "APA 7",
+                subtitle = "Carátula, 2,54 cm, citas",
+                icon = Icons.Filled.School,
+                accentColor = Color(0xFF1F497D),
+                testTag = "start_quick_apa7",
+                onClick = { onCreateAcademicDocument(AcademicFormatStyle.APA_7) },
+                modifier = Modifier.weight(1f)
+            )
+            QuickFeatureMiniCard(
+                title = "Vancouver",
+                subtitle = "Citas (1), referencias",
+                icon = Icons.Filled.School,
+                accentColor = Color(0xFF7C3AED),
+                testTag = "start_quick_vancouver",
+                onClick = { onCreateAcademicDocument(AcademicFormatStyle.VANCOUVER) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = Color.White,
@@ -840,6 +932,96 @@ private fun FeaturedQuickActionsRow(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AcademicQuickStartStrip(
+    onCreateAcademicDocument: (AcademicFormatStyle) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        QuickFeatureMiniCard(
+            title = "Nuevo documento APA 7",
+            subtitle = "Carátula, 2,54 cm, interlineado doble y referencias",
+            icon = Icons.Filled.School,
+            accentColor = Color(0xFF1F497D),
+            testTag = "new_quick_apa7",
+            onClick = { onCreateAcademicDocument(AcademicFormatStyle.APA_7) },
+            modifier = Modifier.weight(1f)
+        )
+        QuickFeatureMiniCard(
+            title = "Nuevo documento Vancouver",
+            subtitle = "Citas numéricas en orden de aparición",
+            icon = Icons.Filled.School,
+            accentColor = Color(0xFF7C3AED),
+            testTag = "new_quick_vancouver",
+            onClick = { onCreateAcademicDocument(AcademicFormatStyle.VANCOUVER) },
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun QuickFeatureMiniCard(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accentColor: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(accentColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = accentColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Text(
+                    text = title,
+                    color = accentColor,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = subtitle,
+                color = RibbonIconMuted,
+                fontSize = 10.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1141,14 +1323,34 @@ private fun RecentDocumentRowCard(
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = doc.title,
-                    color = RibbonIconDefault,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = doc.title,
+                        color = RibbonIconDefault,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (doc.academicFormat != AcademicFormatStyle.NONE) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = if (doc.academicFormat == AcademicFormatStyle.APA_7) Color(0xFFE0ECFF) else Color(0xFFF3E8FF)
+                        ) {
+                            Text(
+                                text = doc.academicFormat.labelEs,
+                                color = if (doc.academicFormat == AcademicFormatStyle.APA_7) Color(0xFF1F497D) else Color(0xFF7C3AED),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = doc.previewSnippet,
                     color = RibbonIconMuted,

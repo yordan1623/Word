@@ -27,7 +27,13 @@ object FormattingEngine {
         for (run in runs) {
             if (run.text.isEmpty() && runs.size > 1) continue
             val last = merged.lastOrNull()
-            if (last != null && last.format == run.format) {
+            if (
+                last != null &&
+                last.format == run.format &&
+                last.citationSourceId == run.citationSourceId &&
+                last.citationPage == run.citationPage &&
+                last.citationSourceId == null
+            ) {
                 merged[merged.lastIndex] = last.copy(text = last.text + run.text)
             } else {
                 merged.add(run)
@@ -194,6 +200,26 @@ object FormattingEngine {
             isBold = true,
             textColorArgb = BODY_INK
         )
+        ParagraphStyleType.HEADING_3 -> TextStyleFormat(
+            fontFamily = DocumentFonts.CALIBRI,
+            fontSizePt = 13f,
+            isBold = true,
+            isItalic = true,
+            textColorArgb = BODY_INK
+        )
+        ParagraphStyleType.HEADING_4 -> TextStyleFormat(
+            fontFamily = DocumentFonts.CALIBRI,
+            fontSizePt = 12f,
+            isBold = true,
+            textColorArgb = BODY_INK
+        )
+        ParagraphStyleType.HEADING_5 -> TextStyleFormat(
+            fontFamily = DocumentFonts.CALIBRI,
+            fontSizePt = 12f,
+            isBold = true,
+            isItalic = true,
+            textColorArgb = BODY_INK
+        )
         ParagraphStyleType.SUBTITLE -> TextStyleFormat(
             fontFamily = DocumentFonts.CALIBRI,
             fontSizePt = 13.5f,
@@ -224,6 +250,8 @@ object FormattingEngine {
         val spaceBefore = when (styleType) {
             ParagraphStyleType.HEADING_1 -> 2f
             ParagraphStyleType.HEADING_2 -> 10f
+            ParagraphStyleType.HEADING_3 -> 8f
+            ParagraphStyleType.HEADING_4, ParagraphStyleType.HEADING_5 -> 6f
             ParagraphStyleType.SUBTITLE -> 4f
             ParagraphStyleType.QUOTE -> 6f
             ParagraphStyleType.NORMAL -> 0f
@@ -231,17 +259,24 @@ object FormattingEngine {
         val spaceAfter = when (styleType) {
             ParagraphStyleType.HEADING_1 -> 8f
             ParagraphStyleType.HEADING_2 -> 5f
+            ParagraphStyleType.HEADING_3, ParagraphStyleType.HEADING_4, ParagraphStyleType.HEADING_5 -> 4f
             ParagraphStyleType.SUBTITLE -> 8f
             ParagraphStyleType.QUOTE -> 8f
             ParagraphStyleType.NORMAL -> 6f
         }
         val indent = if (styleType == ParagraphStyleType.QUOTE) 1 else paragraph.indentLevel
+        val firstLine = if (styleType == ParagraphStyleType.HEADING_4 || styleType == ParagraphStyleType.HEADING_5) {
+            18f
+        } else {
+            paragraph.firstLineIndentDp
+        }
         return paragraph.copy(
             runs = normalizeRuns(updatedRuns, preset),
             styleType = styleType,
             spaceBeforeDp = spaceBefore,
             spaceAfterDp = spaceAfter,
-            indentLevel = indent
+            indentLevel = indent,
+            firstLineIndentDp = firstLine
         )
     }
 
@@ -333,6 +368,9 @@ object FormattingEngine {
 
         val nextStyle = if (paragraph.styleType == ParagraphStyleType.HEADING_1 ||
             paragraph.styleType == ParagraphStyleType.HEADING_2 ||
+            paragraph.styleType == ParagraphStyleType.HEADING_3 ||
+            paragraph.styleType == ParagraphStyleType.HEADING_4 ||
+            paragraph.styleType == ParagraphStyleType.HEADING_5 ||
             paragraph.styleType == ParagraphStyleType.SUBTITLE
         ) {
             ParagraphStyleType.NORMAL
@@ -372,7 +410,7 @@ object FormattingEngine {
         return first.copy(runs = combinedRuns) to joinOffset
     }
 
-    private fun sliceRuns(runs: List<TextRun>, start: Int, end: Int): List<TextRun> {
+    fun sliceRuns(runs: List<TextRun>, start: Int, end: Int): List<TextRun> {
         if (start >= end) return emptyList()
         val result = mutableListOf<TextRun>()
         var cursor = 0
@@ -387,7 +425,14 @@ object FormattingEngine {
             val sliceStart = max(0, start - runStart)
             val sliceEnd = min(run.text.length, end - runStart)
             if (sliceEnd > sliceStart) {
-                result.add(run.copy(text = run.text.substring(sliceStart, sliceEnd)))
+                val keptIntact = sliceStart == 0 && sliceEnd == run.text.length
+                result.add(
+                    run.copy(
+                        text = run.text.substring(sliceStart, sliceEnd),
+                        citationSourceId = if (keptIntact) run.citationSourceId else null,
+                        citationPage = if (keptIntact) run.citationPage else null
+                    )
+                )
             }
         }
         return result

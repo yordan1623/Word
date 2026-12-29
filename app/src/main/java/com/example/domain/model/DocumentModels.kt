@@ -21,6 +21,9 @@ enum class ParagraphStyleType(val labelEs: String, val previewText: String) {
     NORMAL("Normal", "AaBBCal"),
     SUBTITLE("Subtítulo", "Subtítulo"),
     HEADING_2("Título 2", "Título 2"),
+    HEADING_3("Título 3", "Título 3"),
+    HEADING_4("Título 4", "Título 4"),
+    HEADING_5("Título 5", "Título 5"),
     QUOTE("Cita", "“Cita”")
 }
 
@@ -41,6 +44,7 @@ enum class MarginPreset(
 ) {
     // Classic Microsoft Word standard margins (2.5 cm top/bottom, 3.0 cm left/right)
     NORMAL("Normal", 3.0f, 2.5f, 42f, 35f, 0.5f, 5.5f),
+    APA_ONE_INCH("APA (2,54 cm)", 2.54f, 2.54f, 36f, 36f, 0.5f, 5.5f),
     NARROW("Estrecho", 1.27f, 1.27f, 18f, 18f, 0.25f, 5.75f),
     MODERATE("Moderado", 1.91f, 2.54f, 27f, 36f, 0.4f, 5.6f),
     WIDE("Ancho", 5.08f, 2.54f, 64f, 36f, 0.85f, 5.15f)
@@ -186,7 +190,9 @@ data class TextStyleFormat(
 
 data class TextRun(
     val text: String,
-    val format: TextStyleFormat = TextStyleFormat()
+    val format: TextStyleFormat = TextStyleFormat(),
+    val citationSourceId: String? = null,
+    val citationPage: String? = null
 )
 
 sealed interface DocumentBlock {
@@ -366,7 +372,9 @@ data class PageSetup(
     val leftMarginDp: Float? = null,
     val rightMarginDp: Float? = null,
     val topMarginDp: Float? = null,
-    val bottomMarginDp: Float? = null
+    val bottomMarginDp: Float? = null,
+    val showPageNumbers: Boolean = false,
+    val pageNumberPosition: PageNumberPosition = PageNumberPosition.BOTTOM_RIGHT
 ) {
     companion object {
         const val POINTS_PER_CM = 28.346457f
@@ -379,44 +387,47 @@ data class PageSetup(
     val effectiveHeightPt: Float
         get() = pageSize.effectiveHeightPt(orientation)
 
+    private val effectiveMarginScale: Float
+        get() = if (marginPreset == MarginPreset.APA_ONE_INCH) 1.0f else pageSize.marginScaleFactor
+
     val resolvedLeftMarginDp: Float
-        get() = (leftMarginDp ?: (marginPreset.horizontalDp * pageSize.marginScaleFactor)).coerceIn(8f, 110f)
+        get() = (leftMarginDp ?: (marginPreset.horizontalDp * effectiveMarginScale)).coerceIn(8f, 110f)
 
     val resolvedRightMarginDp: Float
-        get() = (rightMarginDp ?: (marginPreset.horizontalDp * pageSize.marginScaleFactor)).coerceIn(8f, 110f)
+        get() = (rightMarginDp ?: (marginPreset.horizontalDp * effectiveMarginScale)).coerceIn(8f, 110f)
 
     val resolvedTopMarginDp: Float
-        get() = (topMarginDp ?: (marginPreset.verticalDp * pageSize.marginScaleFactor)).coerceIn(8f, 110f)
+        get() = (topMarginDp ?: (marginPreset.verticalDp * effectiveMarginScale)).coerceIn(8f, 110f)
 
     val resolvedBottomMarginDp: Float
-        get() = (bottomMarginDp ?: (marginPreset.verticalDp * pageSize.marginScaleFactor)).coerceIn(8f, 110f)
+        get() = (bottomMarginDp ?: (marginPreset.verticalDp * effectiveMarginScale)).coerceIn(8f, 110f)
 
     val resolvedLeftMarginCm: Float
         get() = if (leftMarginDp != null) {
             (leftMarginDp / REFERENCE_CANVAS_WIDTH_DP) * pageSize.effectiveWidthCm(orientation)
         } else {
-            marginPreset.horizontalCm * pageSize.marginScaleFactor
+            marginPreset.horizontalCm * effectiveMarginScale
         }
 
     val resolvedRightMarginCm: Float
         get() = if (rightMarginDp != null) {
             (rightMarginDp / REFERENCE_CANVAS_WIDTH_DP) * pageSize.effectiveWidthCm(orientation)
         } else {
-            marginPreset.horizontalCm * pageSize.marginScaleFactor
+            marginPreset.horizontalCm * effectiveMarginScale
         }
 
     val resolvedTopMarginCm: Float
         get() = if (topMarginDp != null) {
             (topMarginDp / REFERENCE_CANVAS_WIDTH_DP) * pageSize.effectiveWidthCm(orientation)
         } else {
-            marginPreset.verticalCm * pageSize.marginScaleFactor
+            marginPreset.verticalCm * effectiveMarginScale
         }
 
     val resolvedBottomMarginCm: Float
         get() = if (bottomMarginDp != null) {
             (bottomMarginDp / REFERENCE_CANVAS_WIDTH_DP) * pageSize.effectiveWidthCm(orientation)
         } else {
-            marginPreset.verticalCm * pageSize.marginScaleFactor
+            marginPreset.verticalCm * effectiveMarginScale
         }
 
     val resolvedLeftMarginPt: Float
@@ -447,6 +458,7 @@ data class DocumentModel(
     val language: String = "Español (España)",
     val pageSetup: PageSetup = PageSetup(),
     val blocks: List<DocumentBlock> = emptyList(),
+    val academicConfig: AcademicDocumentConfig = AcademicDocumentConfig(),
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
@@ -460,6 +472,7 @@ data class DocumentSummary(
     val pageCount: Int = 1,
     val tableCount: Int = 0,
     val isPinned: Boolean = false,
+    val academicFormat: AcademicFormatStyle = AcademicFormatStyle.NONE,
     val updatedAt: Long
 )
 

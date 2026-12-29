@@ -88,6 +88,7 @@ import com.example.domain.model.ImageBlock
 import com.example.domain.model.ImageWrapMode
 import com.example.domain.model.ListStyleType
 import com.example.domain.model.PageBreakBlock
+import com.example.domain.model.PageNumberPosition
 import com.example.domain.model.PageOrientation
 import com.example.domain.model.ParagraphBlock
 import com.example.domain.model.ParagraphStyleType
@@ -483,6 +484,9 @@ fun DocumentCanvas(
                                 DocumentPageSheet(
                                     page = page,
                                     viewMode = uiState.viewMode,
+                                    showPageNumbers = setup.showPageNumbers,
+                                    pageNumberPosition = setup.pageNumberPosition,
+                                    isDarkCanvas = palette.isDark,
                                     pageWidthDp = scaledPageWidth,
                                     minPageHeightDp = minPageHeight,
                                     leftMarginDp = (liveLeftMarginDp * zoomScale).dp,
@@ -573,6 +577,9 @@ fun DocumentCanvas(
 private fun DocumentPageSheet(
     page: DocumentPage,
     viewMode: ViewLayoutMode,
+    showPageNumbers: Boolean,
+    pageNumberPosition: PageNumberPosition,
+    isDarkCanvas: Boolean,
     pageWidthDp: Dp,
     minPageHeightDp: Dp,
     leftMarginDp: Dp,
@@ -659,6 +666,22 @@ private fun DocumentPageSheet(
 
             // LAYER 2: Primary Document Flow (Paragraphs with live Square/Tight wrap insets, In-Line Images, Tables)
             Column(modifier = Modifier.fillMaxWidth()) {
+                if (showPageNumbers && pageNumberPosition == PageNumberPosition.TOP_RIGHT) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = (6f * zoomScale).dp),
+                        contentAlignment = Alignment.TopEnd
+                    ) {
+                        Text(
+                            text = "${page.pageNumber}",
+                            color = if (isDarkCanvas) Color(0xFFB8C2D0) else Color(0xFF3A414C),
+                            fontSize = (10.5f * zoomScale).sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.testTag("page_number_top_right_${page.pageNumber}")
+                        )
+                    }
+                }
                 var runningYDp = 0f
                 page.blocks.forEach { block ->
                     when (block) {
@@ -831,7 +854,10 @@ private fun DocumentPageSheet(
                 )
 
                 // Subtle Print Layout page footer indicator
-                if (viewMode == ViewLayoutMode.PRINT_LAYOUT && page.totalPages > 1) {
+                val showBottomPageNum = (viewMode == ViewLayoutMode.PRINT_LAYOUT && page.totalPages > 1 &&
+                    !(showPageNumbers && pageNumberPosition == PageNumberPosition.TOP_RIGHT)) ||
+                    (showPageNumbers && pageNumberPosition == PageNumberPosition.BOTTOM_RIGHT)
+                if (showBottomPageNum) {
                     Box(
                         modifier = Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.BottomEnd

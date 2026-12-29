@@ -716,11 +716,20 @@ private fun StyleGalleryCard(
                     else -> 11.5.sp
                 },
                 fontWeight = when (styleType) {
-                    ParagraphStyleType.HEADING_1, ParagraphStyleType.HEADING_2 -> FontWeight.Bold
+                    ParagraphStyleType.HEADING_1,
+                    ParagraphStyleType.HEADING_2,
+                    ParagraphStyleType.HEADING_3,
+                    ParagraphStyleType.HEADING_4,
+                    ParagraphStyleType.HEADING_5 -> FontWeight.Bold
                     ParagraphStyleType.NORMAL -> FontWeight.SemiBold
                     else -> FontWeight.Normal
                 },
-                fontStyle = if (styleType == ParagraphStyleType.SUBTITLE || styleType == ParagraphStyleType.QUOTE) {
+                fontStyle = if (
+                    styleType == ParagraphStyleType.SUBTITLE ||
+                    styleType == ParagraphStyleType.QUOTE ||
+                    styleType == ParagraphStyleType.HEADING_3 ||
+                    styleType == ParagraphStyleType.HEADING_5
+                ) {
                     FontStyle.Italic
                 } else FontStyle.Normal,
                 maxLines = 1,

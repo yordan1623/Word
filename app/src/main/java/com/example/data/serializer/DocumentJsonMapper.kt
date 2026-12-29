@@ -1,5 +1,10 @@
 package com.example.data.serializer
 
+import com.example.domain.model.AcademicDocumentConfig
+import com.example.domain.model.AcademicFormatStyle
+import com.example.domain.model.AcademicSource
+import com.example.domain.model.AcademicSourceType
+import com.example.domain.model.ApaCoverPageData
 import com.example.domain.model.DividerBlock
 import com.example.domain.model.DocumentBlock
 import com.example.domain.model.DocumentModel
@@ -9,6 +14,7 @@ import com.example.domain.model.ImageWrapMode
 import com.example.domain.model.ListStyleType
 import com.example.domain.model.MarginPreset
 import com.example.domain.model.PageBreakBlock
+import com.example.domain.model.PageNumberPosition
 import com.example.domain.model.PageOrientation
 import com.example.domain.model.PageSetup
 import com.example.domain.model.PageSizePreset
@@ -54,8 +60,11 @@ object DocumentJsonMapper {
             document.pageSetup.rightMarginDp?.let { put("rightMarginDp", it.toDouble()) }
             document.pageSetup.topMarginDp?.let { put("topMarginDp", it.toDouble()) }
             document.pageSetup.bottomMarginDp?.let { put("bottomMarginDp", it.toDouble()) }
+            put("showPageNumbers", document.pageSetup.showPageNumbers)
+            put("pageNumberPosition", document.pageSetup.pageNumberPosition.name)
         }
         root.put("pageSetup", setupJson)
+        root.put("academicConfig", encodeAcademicConfig(document.academicConfig))
 
         val blocksArray = JSONArray()
         for (block in document.blocks) {
@@ -81,8 +90,12 @@ object DocumentJsonMapper {
             leftMarginDp = optNullableFloat(setupObj, "leftMarginDp"),
             rightMarginDp = optNullableFloat(setupObj, "rightMarginDp"),
             topMarginDp = optNullableFloat(setupObj, "topMarginDp"),
-            bottomMarginDp = optNullableFloat(setupObj, "bottomMarginDp")
+            bottomMarginDp = optNullableFloat(setupObj, "bottomMarginDp"),
+            showPageNumbers = setupObj?.optBoolean("showPageNumbers", false) ?: false,
+            pageNumberPosition = parseEnum(setupObj?.optString("pageNumberPosition"), PageNumberPosition.BOTTOM_RIGHT)
         )
+
+        val academicConfig = decodeAcademicConfig(root.optJSONObject("academicConfig"))
 
         val blocksArray = root.optJSONArray("blocks") ?: JSONArray()
         val blocks = mutableListOf<DocumentBlock>()
@@ -97,10 +110,80 @@ object DocumentJsonMapper {
             language = root.optString("language", "Español (España)"),
             pageSetup = pageSetup,
             blocks = blocks,
+            academicConfig = academicConfig,
             createdAt = root.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis())
         )
     }.getOrNull()
+
+    private fun encodeAcademicConfig(config: AcademicDocumentConfig): JSONObject = JSONObject().apply {
+        put("style", config.style.name)
+        put("includeCoverPage", config.includeCoverPage)
+        put("coverPage", JSONObject().apply {
+            put("paperTitle", config.coverPage.paperTitle)
+            put("studentName", config.coverPage.studentName)
+            put("institution", config.coverPage.institution)
+            put("course", config.coverPage.course)
+            put("instructor", config.coverPage.instructor)
+            put("date", config.coverPage.date)
+        })
+        val sourcesArr = JSONArray()
+        for (src in config.sources) {
+            sourcesArr.put(JSONObject().apply {
+                put("id", src.id)
+                put("type", src.type.name)
+                put("authors", src.authors)
+                put("year", src.year)
+                put("title", src.title)
+                put("containerOrPublisher", src.containerOrPublisher)
+                put("volumeOrEdition", src.volumeOrEdition)
+                put("issueOrCity", src.issueOrCity)
+                put("pages", src.pages)
+                put("urlOrDoi", src.urlOrDoi)
+                put("accessDate", src.accessDate)
+            })
+        }
+        put("sources", sourcesArr)
+    }
+
+    private fun decodeAcademicConfig(obj: JSONObject?): AcademicDocumentConfig {
+        if (obj == null) return AcademicDocumentConfig()
+        val coverObj = obj.optJSONObject("coverPage")
+        val cover = ApaCoverPageData(
+            paperTitle = coverObj?.optString("paperTitle", "") ?: "",
+            studentName = coverObj?.optString("studentName", "") ?: "",
+            institution = coverObj?.optString("institution", "") ?: "",
+            course = coverObj?.optString("course", "") ?: "",
+            instructor = coverObj?.optString("instructor", "") ?: "",
+            date = coverObj?.optString("date", "") ?: ""
+        )
+        val sourcesArr = obj.optJSONArray("sources") ?: JSONArray()
+        val sources = mutableListOf<AcademicSource>()
+        for (i in 0 until sourcesArr.length()) {
+            val sObj = sourcesArr.optJSONObject(i) ?: continue
+            sources.add(
+                AcademicSource(
+                    id = sObj.optString("id", UUID.randomUUID().toString()),
+                    type = parseEnum(sObj.optString("type"), AcademicSourceType.BOOK),
+                    authors = sObj.optString("authors", ""),
+                    year = sObj.optString("year", ""),
+                    title = sObj.optString("title", ""),
+                    containerOrPublisher = sObj.optString("containerOrPublisher", ""),
+                    volumeOrEdition = sObj.optString("volumeOrEdition", ""),
+                    issueOrCity = sObj.optString("issueOrCity", ""),
+                    pages = sObj.optString("pages", ""),
+                    urlOrDoi = sObj.optString("urlOrDoi", ""),
+                    accessDate = sObj.optString("accessDate", "")
+                )
+            )
+        }
+        return AcademicDocumentConfig(
+            style = parseEnum(obj.optString("style"), AcademicFormatStyle.NONE),
+            coverPage = cover,
+            includeCoverPage = obj.optBoolean("includeCoverPage", false),
+            sources = sources
+        )
+    }
 
     private fun encodeBlock(block: DocumentBlock): JSONObject = when (block) {
         is ParagraphBlock -> JSONObject().apply {
@@ -208,6 +291,12 @@ object DocumentJsonMapper {
         put("textColorArgb", run.format.textColorArgb)
         if (run.format.highlightColorArgb != null) {
             put("highlightColorArgb", run.format.highlightColorArgb)
+        }
+        if (run.citationSourceId != null) {
+            put("citationSourceId", run.citationSourceId)
+        }
+        if (run.citationPage != null) {
+            put("citationPage", run.citationPage)
         }
     }
 
@@ -333,6 +422,12 @@ object DocumentJsonMapper {
         val highlight = if (obj.has("highlightColorArgb") && !obj.isNull("highlightColorArgb")) {
             obj.optLong("highlightColorArgb")
         } else null
+        val citationSourceId = if (obj.has("citationSourceId") && !obj.isNull("citationSourceId")) {
+            obj.optString("citationSourceId").takeIf { it.isNotBlank() }
+        } else null
+        val citationPage = if (obj.has("citationPage") && !obj.isNull("citationPage")) {
+            obj.optString("citationPage").takeIf { it.isNotBlank() }
+        } else null
         return TextRun(
             text = obj.optString("text", ""),
             format = TextStyleFormat(
@@ -346,7 +441,9 @@ object DocumentJsonMapper {
                 letterSpacingSp = obj.optDouble("letterSpacingSp", 0.0).toFloat(),
                 textColorArgb = obj.optLong("textColorArgb", 0xFF1A1C20L),
                 highlightColorArgb = highlight
-            )
+            ),
+            citationSourceId = citationSourceId,
+            citationPage = citationPage
         )
     }
 

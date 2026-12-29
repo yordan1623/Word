@@ -72,4 +72,8 @@
     <string name="cd_toggle_side_panel">Mostrar u ocultar panel lateral de esquema y archivos</string>
     <string name="cd_side_panel_outline">Esquema y páginas del documento</string>
     <string name="cd_side_panel_files">Archivos recientes del espacio local</string>
+    <string name="cd_ai_assistant">Asistente de IA de WordStudio</string>
+    <string name="cd_ai_settings">Configuración de API de IA</string>
+    <string name="cd_ai_toggle_key_visibility">Mostrar u ocultar clave de API</string>
+    <string name="cd_ai_live_grammar">Corrección gramatical en tiempo real con IA</string>
 </resources>

@@ -7,6 +7,7 @@ import com.example.data.local.DocumentRevisionEntity
 import com.example.data.serializer.DocumentJsonMapper
 import com.example.domain.engine.DocumentAnalysisEngine
 import com.example.domain.engine.FormattingEngine
+import com.example.domain.model.AcademicFormatStyle
 import com.example.domain.model.DocumentModel
 import com.example.domain.model.DocumentRevisionSummary
 import com.example.domain.model.DocumentSummary
@@ -65,7 +66,8 @@ class LocalDocumentRepository(
             pageCount = stats.pageCount,
             tableCount = stats.tableCount,
             isPinned = existingPinned,
-            schemaVersion = 2,
+            schemaVersion = 3,
+            academicFormat = updated.academicConfig.style.name,
             payloadJson = DocumentJsonMapper.toJson(updated),
             createdAt = updated.createdAt,
             updatedAt = now
@@ -239,6 +241,8 @@ class LocalDocumentRepository(
         pageCount = pageCount,
         tableCount = tableCount,
         isPinned = isPinned,
+        academicFormat = AcademicFormatStyle.entries.firstOrNull { it.name == academicFormat }
+            ?: AcademicFormatStyle.NONE,
         updatedAt = updatedAt
     )
 

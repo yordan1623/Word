@@ -13,6 +13,7 @@ import com.example.domain.model.ImageWrapMode
 import com.example.domain.model.ListStyleType
 import com.example.domain.model.MarginPreset
 import com.example.domain.model.PageBreakBlock
+import com.example.domain.model.PageNumberPosition
 import com.example.domain.model.PageOrientation
 import com.example.domain.model.PageSetup
 import com.example.domain.model.PageSizePreset
@@ -134,13 +135,44 @@ class DocxService(private val context: Context) {
             }
         }
 
+        val hasPageNumbers = document.pageSetup.showPageNumbers
+        val pageNumTopRight = hasPageNumbers && document.pageSetup.pageNumberPosition == PageNumberPosition.TOP_RIGHT
+        val pageNumBottomRight = hasPageNumbers && document.pageSetup.pageNumberPosition == PageNumberPosition.BOTTOM_RIGHT
+        val pageNumRelId = if (hasPageNumbers) "rId${nextRelId++}" else null
+
         ZipOutputStream(outputStream).use { zip ->
-            writeZipTextEntry(zip, "[Content_Types].xml", buildContentTypesXml(mediaEntries))
+            writeZipTextEntry(
+                zip,
+                "[Content_Types].xml",
+                buildContentTypesXml(mediaEntries, hasHeaderPageNum = pageNumTopRight, hasFooterPageNum = pageNumBottomRight)
+            )
             writeZipTextEntry(zip, "_rels/.rels", buildRootRelsXml())
-            writeZipTextEntry(zip, "word/_rels/document.xml.rels", buildDocumentRelsXml(mediaEntries))
+            writeZipTextEntry(
+                zip,
+                "word/_rels/document.xml.rels",
+                buildDocumentRelsXml(
+                    mediaEntries = mediaEntries,
+                    pageNumRelId = pageNumRelId,
+                    isHeaderPageNum = pageNumTopRight
+                )
+            )
             writeZipTextEntry(zip, "word/styles.xml", buildStylesXml(document))
             writeZipTextEntry(zip, "word/numbering.xml", buildNumberingXml())
-            writeZipTextEntry(zip, "word/document.xml", buildDocumentXml(document, imageRelMap))
+            if (pageNumTopRight) {
+                writeZipTextEntry(zip, "word/header1.xml", buildPageNumberHeaderXml(document))
+            } else if (pageNumBottomRight) {
+                writeZipTextEntry(zip, "word/footer1.xml", buildPageNumberFooterXml(document))
+            }
+            writeZipTextEntry(
+                zip,
+                "word/document.xml",
+                buildDocumentXml(
+                    document = document,
+                    imageRelMap = imageRelMap,
+                    pageNumRelId = pageNumRelId,
+                    isHeaderPageNum = pageNumTopRight
+                )
+            )
 
             mediaEntries.forEach { media ->
                 zip.putNextEntry(ZipEntry(media.zipPath))
@@ -166,7 +198,11 @@ class DocxService(private val context: Context) {
         zip.closeEntry()
     }
 
-    private fun buildContentTypesXml(mediaEntries: List<EmbeddedMediaEntry>): String {
+    private fun buildContentTypesXml(
+        mediaEntries: List<EmbeddedMediaEntry>,
+        hasHeaderPageNum: Boolean = false,
+        hasFooterPageNum: Boolean = false
+    ): String {
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         sb.append("""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">""")
@@ -194,6 +230,12 @@ class DocxService(private val context: Context) {
         sb.append("""<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>""")
         sb.append("""<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>""")
         sb.append("""<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>""")
+        if (hasHeaderPageNum) {
+            sb.append("""<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>""")
+        }
+        if (hasFooterPageNum) {
+            sb.append("""<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>""")
+        }
         sb.append("</Types>")
         return sb.toString()
     }
@@ -205,7 +247,11 @@ class DocxService(private val context: Context) {
         append("</Relationships>")
     }
 
-    private fun buildDocumentRelsXml(mediaEntries: List<EmbeddedMediaEntry>): String = buildString {
+    private fun buildDocumentRelsXml(
+        mediaEntries: List<EmbeddedMediaEntry>,
+        pageNumRelId: String? = null,
+        isHeaderPageNum: Boolean = true
+    ): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
         append("""<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>""")
@@ -213,7 +259,36 @@ class DocxService(private val context: Context) {
         mediaEntries.forEach { entry ->
             append("""<Relationship Id="${entry.relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${entry.relTarget}"/>""")
         }
+        if (pageNumRelId != null) {
+            if (isHeaderPageNum) {
+                append("""<Relationship Id="$pageNumRelId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>""")
+            } else {
+                append("""<Relationship Id="$pageNumRelId" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>""")
+            }
+        }
         append("</Relationships>")
+    }
+
+    private fun buildPageNumberHeaderXml(document: DocumentModel): String {
+        val font = escapeXml(document.pageSetup.themePreset.fontFamily)
+        return buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+            append("""<w:hdr xmlns:w="$NS_W">""")
+            append("""<w:p><w:pPr><w:jc w:val="right"/></w:pPr>""")
+            append("""<w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:rFonts w:ascii="$font" w:hAnsi="$font"/><w:sz w:val="24"/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>""")
+            append("""</w:p></w:hdr>""")
+        }
+    }
+
+    private fun buildPageNumberFooterXml(document: DocumentModel): String {
+        val font = escapeXml(document.pageSetup.themePreset.fontFamily)
+        return buildString {
+            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+            append("""<w:ftr xmlns:w="$NS_W">""")
+            append("""<w:p><w:pPr><w:jc w:val="right"/></w:pPr>""")
+            append("""<w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:rFonts w:ascii="$font" w:hAnsi="$font"/><w:sz w:val="20"/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>""")
+            append("""</w:p></w:ftr>""")
+        }
     }
 
     private fun buildStylesXml(document: DocumentModel): String {
@@ -227,6 +302,9 @@ class DocxService(private val context: Context) {
             append("""<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>""")
             append("""<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr><w:rPr><w:rFonts w:ascii="$headingFont" w:hAnsi="$headingFont"/><w:b/><w:color w:val="$headingHex"/><w:sz w:val="40"/><w:szCs w:val="40"/></w:rPr></w:style>""")
             append("""<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:before="200" w:after="100"/></w:pPr><w:rPr><w:rFonts w:ascii="$headingFont" w:hAnsi="$headingFont"/><w:b/><w:color w:val="$headingHex"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>""")
+            append("""<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:qFormat/><w:rPr><w:rFonts w:ascii="$headingFont" w:hAnsi="$headingFont"/><w:b/><w:i/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr></w:style>""")
+            append("""<w:style w:type="paragraph" w:styleId="Heading4"><w:name w:val="heading 4"/><w:basedOn w:val="Normal"/><w:qFormat/><w:rPr><w:rFonts w:ascii="$headingFont" w:hAnsi="$headingFont"/><w:b/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:style>""")
+            append("""<w:style w:type="paragraph" w:styleId="Heading5"><w:name w:val="heading 5"/><w:basedOn w:val="Normal"/><w:qFormat/><w:rPr><w:rFonts w:ascii="$headingFont" w:hAnsi="$headingFont"/><w:b/><w:i/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:style>""")
             append("""<w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:qFormat/><w:rPr><w:i/><w:color w:val="5B6574"/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr></w:style>""")
             append("""<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:ind w:left="480"/><w:pBdr><w:left w:val="single" w:sz="12" w:space="8" w:color="$headingHex"/></w:pBdr></w:pPr><w:rPr><w:i/><w:color w:val="3F4B5B"/></w:rPr></w:style>""")
             append("</w:styles>")
@@ -257,7 +335,9 @@ class DocxService(private val context: Context) {
 
     private fun buildDocumentXml(
         document: DocumentModel,
-        imageRelMap: Map<String, EmbeddedMediaEntry>
+        imageRelMap: Map<String, EmbeddedMediaEntry>,
+        pageNumRelId: String? = null,
+        isHeaderPageNum: Boolean = true
     ): String {
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
@@ -284,7 +364,7 @@ class DocxService(private val context: Context) {
             }
         }
 
-        appendSectionPropertiesXml(sb, document.pageSetup)
+        appendSectionPropertiesXml(sb, document.pageSetup, pageNumRelId, isHeaderPageNum)
         sb.append("</w:body></w:document>")
         return sb.toString()
     }
@@ -294,6 +374,9 @@ class DocxService(private val context: Context) {
         val styleId = when (paragraph.styleType) {
             ParagraphStyleType.HEADING_1 -> "Heading1"
             ParagraphStyleType.HEADING_2 -> "Heading2"
+            ParagraphStyleType.HEADING_3 -> "Heading3"
+            ParagraphStyleType.HEADING_4 -> "Heading4"
+            ParagraphStyleType.HEADING_5 -> "Heading5"
             ParagraphStyleType.SUBTITLE -> "Subtitle"
             ParagraphStyleType.QUOTE -> "Quote"
             ParagraphStyleType.NORMAL -> null
@@ -555,7 +638,12 @@ class DocxService(private val context: Context) {
         sb.append("</w:drawing></w:r></w:p>")
     }
 
-    private fun appendSectionPropertiesXml(sb: StringBuilder, setup: PageSetup) {
+    private fun appendSectionPropertiesXml(
+        sb: StringBuilder,
+        setup: PageSetup,
+        pageNumRelId: String? = null,
+        isHeaderPageNum: Boolean = true
+    ) {
         val widthTwips = (setup.pageSize.effectiveWidthPt(setup.orientation) * TWIPS_PER_PT).roundToInt()
         val heightTwips = (setup.pageSize.effectiveHeightPt(setup.orientation) * TWIPS_PER_PT).roundToInt()
         val orientAttr = if (setup.orientation == PageOrientation.LANDSCAPE) """ w:orient="landscape"""" else ""
@@ -565,6 +653,13 @@ class DocxService(private val context: Context) {
         val rightTwips = (setup.resolvedRightMarginCm * TWIPS_PER_CM).roundToInt().coerceAtLeast(360)
 
         sb.append("<w:sectPr>")
+        if (pageNumRelId != null) {
+            if (isHeaderPageNum) {
+                sb.append("""<w:headerReference w:type="default" r:id="$pageNumRelId"/>""")
+            } else {
+                sb.append("""<w:footerReference w:type="default" r:id="$pageNumRelId"/>""")
+            }
+        }
         sb.append("""<w:pgSz w:w="$widthTwips" w:h="$heightTwips"$orientAttr/>""")
         sb.append("""<w:pgMar w:top="$topTwips" w:right="$rightTwips" w:bottom="$bottomTwips" w:left="$leftTwips" w:header="708" w:footer="708" w:gutter="0"/>""")
         sb.append("</w:sectPr>")
@@ -1693,6 +1788,9 @@ class DocxService(private val context: Context) {
         return when {
             norm.contains("heading1") || norm.contains("ttulo1") || norm.contains("titulo1") || norm == "title" -> ParagraphStyleType.HEADING_1
             norm.contains("heading2") || norm.contains("ttulo2") || norm.contains("titulo2") -> ParagraphStyleType.HEADING_2
+            norm.contains("heading3") || norm.contains("ttulo3") || norm.contains("titulo3") -> ParagraphStyleType.HEADING_3
+            norm.contains("heading4") || norm.contains("ttulo4") || norm.contains("titulo4") -> ParagraphStyleType.HEADING_4
+            norm.contains("heading5") || norm.contains("ttulo5") || norm.contains("titulo5") -> ParagraphStyleType.HEADING_5
             norm.contains("subtitle") || norm.contains("subttulo") || norm.contains("subtitulo") -> ParagraphStyleType.SUBTITLE
             norm.contains("quote") || norm.contains("cita") -> ParagraphStyleType.QUOTE
             else -> ParagraphStyleType.NORMAL
@@ -1707,6 +1805,9 @@ class DocxService(private val context: Context) {
         val base = when (styleType) {
             ParagraphStyleType.HEADING_1 -> TextStyleFormat(fontSizePt = 19f, isBold = true, textColorArgb = 0xFF1F497DL)
             ParagraphStyleType.HEADING_2 -> TextStyleFormat(fontSizePt = 15.5f, isBold = true, textColorArgb = 0xFF2B579AL)
+            ParagraphStyleType.HEADING_3 -> TextStyleFormat(fontSizePt = 13.5f, isBold = true, isItalic = true, textColorArgb = 0xFF2B579AL)
+            ParagraphStyleType.HEADING_4 -> TextStyleFormat(fontSizePt = 12f, isBold = true, textColorArgb = 0xFF1A1C20L)
+            ParagraphStyleType.HEADING_5 -> TextStyleFormat(fontSizePt = 12f, isBold = true, isItalic = true, textColorArgb = 0xFF1A1C20L)
             ParagraphStyleType.SUBTITLE -> TextStyleFormat(fontSizePt = 13f, isItalic = true, textColorArgb = 0xFF5B6574L)
             ParagraphStyleType.QUOTE -> TextStyleFormat(fontSizePt = 12f, isItalic = true, textColorArgb = 0xFF3F4B5BL)
             ParagraphStyleType.NORMAL -> TextStyleFormat()

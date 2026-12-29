@@ -28,7 +28,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Home
@@ -64,8 +66,10 @@ import java.util.Locale
 
 enum class StartNavSection(val labelEs: String, val icon: ImageVector, val tag: String) {
     HOME("Inicio", Icons.Filled.Home, "start_nav_home"),
+    TRAMITES("Trámites", Icons.AutoMirrored.Filled.Assignment, "start_nav_tramites"),
     NEW("Nuevo", Icons.Filled.AddCircleOutline, "start_nav_new"),
-    OPEN("Abrir", Icons.Filled.FolderOpen, "start_nav_open")
+    OPEN("Abrir", Icons.Filled.FolderOpen, "start_nav_open"),
+    AI_SETTINGS("Ajustes IA", Icons.Filled.AutoAwesome, "start_nav_ai_settings")
 }
 
 /**

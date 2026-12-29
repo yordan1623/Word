@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.domain.model.AiAssistAction
 import com.example.domain.model.DocumentThemePreset
 import com.example.domain.model.ListStyleType
 import com.example.domain.model.MarginPreset
@@ -139,6 +140,16 @@ data class RibbonActions(
     val onToggleSearchBar: () -> Unit,
     val onRunProofing: () -> Unit,
     val onOpenLanguagePicker: () -> Unit,
+    // References (Referencias / APA 7 / Vancouver) actions
+    val onOpenAcademicSetup: () -> Unit,
+    val onOpenCitationManager: () -> Unit,
+    val onInsertQuickCitation: (String) -> Unit,
+    val onMoveActiveParagraph: (Int) -> Unit,
+    val onTogglePageNumbers: () -> Unit,
+    // AI Assistant (IA) actions
+    val onOpenAiSettings: () -> Unit = {},
+    val onLaunchAiAction: (AiAssistAction) -> Unit = {},
+    val onToggleAiRealtimeGrammar: (Boolean) -> Unit = {},
     // View (Vista) actions
     val onSelectViewMode: (ViewLayoutMode) -> Unit,
     val onToggleRulers: () -> Unit,
@@ -238,8 +249,10 @@ fun WordRibbonBar(
                         )
                         RibbonTab.INSERT -> InsertRibbonTab(actions)
                         RibbonTab.DESIGN -> DesignRibbonTab(uiState, actions)
+                        RibbonTab.REFERENCES -> ReferencesRibbonTab(uiState, actions)
                         RibbonTab.FILE -> FileRibbonTab(actions)
                         RibbonTab.REVIEW -> ReviewRibbonTab(uiState, actions)
+                        RibbonTab.AI_ASSISTANT -> AiRibbonTab(uiState, actions)
                         RibbonTab.VIEW -> ViewRibbonTab(uiState, actions)
                     }
                     HorizontalDivider(thickness = 1.dp, color = palette.ribbonBorder)

@@ -118,6 +118,15 @@ fun TabletWorkspaceSidePanel(
                                 ParagraphStyleType.HEADING_2 -> add(
                                     OutlineEntry(block.id, txt, "Título 2", 1, OutlineKind.HEADING_2)
                                 )
+                                ParagraphStyleType.HEADING_3 -> add(
+                                    OutlineEntry(block.id, txt, "Título 3", 2, OutlineKind.HEADING_2)
+                                )
+                                ParagraphStyleType.HEADING_4 -> add(
+                                    OutlineEntry(block.id, txt, "Título 4", 2, OutlineKind.HEADING_2)
+                                )
+                                ParagraphStyleType.HEADING_5 -> add(
+                                    OutlineEntry(block.id, txt, "Título 5", 2, OutlineKind.HEADING_2)
+                                )
                                 else -> Unit
                             }
                         }

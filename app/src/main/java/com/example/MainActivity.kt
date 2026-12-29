@@ -10,6 +10,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ai.AiWritingService
+import com.example.data.ai.EncryptedApiKeyStore
 import com.example.data.autosave.AutosaveService
 import com.example.data.docx.DocxService
 import com.example.data.local.WordDatabase
@@ -38,6 +40,10 @@ class MainActivity : ComponentActivity() {
         StorageFolderService(applicationContext, docxService)
     }
 
+    private val aiWritingService by lazy {
+        AiWritingService(vault = EncryptedApiKeyStore(applicationContext))
+    }
+
     private val prefs by lazy {
         getSharedPreferences("wordstudio_prefs", MODE_PRIVATE)
     }
@@ -51,7 +57,8 @@ class MainActivity : ComponentActivity() {
             },
             docxService = docxService,
             autosaveService = autosaveService,
-            storageFolderService = storageFolderService
+            storageFolderService = storageFolderService,
+            aiService = aiWritingService
         )
     }
 
