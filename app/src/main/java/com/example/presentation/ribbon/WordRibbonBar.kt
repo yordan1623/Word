@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -39,7 +40,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SaveAs
@@ -140,7 +140,8 @@ data class RibbonActions(
     val onToggleSearchBar: () -> Unit,
     val onRunProofing: () -> Unit,
     val onOpenLanguagePicker: () -> Unit,
-    // References (Referencias / APA 7 / Vancouver) actions
+    // References (Referencias / Tabla de contenido / APA 7 / Vancouver) actions
+    val onOpenTocOptions: () -> Unit = {},
     val onOpenAcademicSetup: () -> Unit,
     val onOpenCitationManager: () -> Unit,
     val onInsertQuickCitation: (String) -> Unit,
@@ -322,7 +323,7 @@ private fun FileRibbonTab(actions: RibbonActions) {
         RibbonLargeAction(Icons.Filled.SaveAs, "Guardar\ncomo...", false, "file_save_as", actions.onOpenSaveAsDialog)
         RibbonLargeAction(Icons.Filled.PictureAsPdf, "Exportar\nPDF", false, "file_export_pdf", actions.onExportPdf)
         RibbonLargeAction(Icons.Filled.CreateNewFolder, "Nuevo", false, "file_new", actions.onNewDocument)
-        RibbonLargeAction(Icons.Filled.NoteAdd, "Plantillas", false, "file_template", actions.onNewFromTemplate)
+        RibbonLargeAction(Icons.AutoMirrored.Filled.NoteAdd, "Plantillas", false, "file_template", actions.onNewFromTemplate)
         RibbonLargeAction(Icons.Filled.FolderOpen, "Abrir local", false, "file_open", actions.onOpenLibrary)
         RibbonLargeAction(Icons.Filled.History, "Historial", false, "file_history", actions.onOpenRevisionHistory)
         RibbonLargeAction(Icons.Filled.DriveFileRenameOutline, "Renombrar", false, "file_rename", actions.onRenameDocument)

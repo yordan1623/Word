@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Description
@@ -27,7 +28,6 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.ViewSidebar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -105,7 +105,7 @@ fun TopTitleBar(
                     modifier = Modifier.testTag("qat_toggle_side_panel")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.ViewSidebar,
+                        imageVector = Icons.AutoMirrored.Filled.ViewSidebar,
                         contentDescription = stringResource(R.string.cd_toggle_side_panel),
                         tint = if (isSidePanelOpen) AccentSaveSuccess else WordBlueOnPrimary,
                         modifier = Modifier.size(20.dp)

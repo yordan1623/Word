@@ -28,6 +28,7 @@ import com.example.domain.engine.PaginationEngine
 import com.example.domain.engine.PeruvianDocumentGenerator
 import com.example.domain.engine.PeruvianFormValidator
 import com.example.domain.engine.TableEngine
+import com.example.domain.engine.TocService
 import com.example.domain.engine.UndoRedoManager
 import com.example.domain.model.AcademicFormatStyle
 import com.example.domain.model.AcademicSource
@@ -60,10 +61,13 @@ import com.example.domain.model.TableBorders
 import com.example.domain.model.TableCellModel
 import com.example.domain.model.TableCellPadding
 import com.example.domain.model.TableRowModel
+import com.example.domain.model.TableOfContentsBlock
 import com.example.domain.model.TextAlignment
 import com.example.domain.model.TextRun
 import com.example.domain.model.TextScript
 import com.example.domain.model.TextStyleFormat
+import com.example.domain.model.TocEntry
+import com.example.domain.model.TocLeaderStyle
 import com.example.domain.model.ViewLayoutMode
 import com.example.domain.repository.DocumentRepository
 import com.example.presentation.state.ActiveSelection
@@ -102,7 +106,9 @@ class EditorViewModel(
     private val autosaveService: AutosaveService? = null,
     private val storageFolderService: StorageFolderService? = null,
     private val aiService: AiWritingAssistantEngine? = null,
-    private val liveGrammarDebounceMs: Long = 1500L
+    private val liveGrammarDebounceMs: Long = 1500L,
+    private val tocAutoUpdateDebounceMs: Long = 500L,
+    private val tocHighlightDurationMs: Long = 1100L
 ) : ViewModel(), EditorCommandDispatcher {
 
     private val undoRedo = UndoRedoManager()
@@ -110,6 +116,8 @@ class EditorViewModel(
     private var aiKeyValidationJob: Job? = null
     private var activeAiActionJob: Job? = null
     private var liveGrammarJob: Job? = null
+    private var tocAutoRefreshJob: Job? = null
+    private var tocHighlightJob: Job? = null
     private var lastLiveCheckedText: String? = null
     private var hasPendingTypingFormat: Boolean = false
     private var copiedRichPlainText: String? = null
@@ -340,11 +348,18 @@ class EditorViewModel(
     fun jumpToBlock(blockId: String) {
         val state = _uiState.value
         val targetBlock = state.document.blocks.firstOrNull { it.id == blockId } ?: return
+        val resolvedPage = state.pages
+            .firstOrNull { page -> page.blocks.any { it.id == targetBlock.id } }
+            ?.pageNumber
+            ?: state.currentPageNumber
+
         when (targetBlock) {
             is ParagraphBlock -> {
-                val firstFmt = targetBlock.runs.firstOrNull()?.format ?: state.activeFormat
+                val firstFmt = FormattingEngine.extractFormatForSelection(targetBlock, 0, 0)
+                val nextHighlightEpoch = state.highlightEpoch + 1L
                 _uiState.update { current ->
                     current.copy(
+                        currentPageNumber = resolvedPage,
                         selection = ActiveSelection(
                             blockId = targetBlock.id,
                             startOffset = 0,
@@ -355,6 +370,28 @@ class EditorViewModel(
                         activeAlignment = targetBlock.alignment,
                         activeLineSpacing = targetBlock.lineSpacing,
                         activeListType = targetBlock.listType,
+                        selectionCommandEpoch = current.selectionCommandEpoch + 1L,
+                        highlightedBlockId = targetBlock.id,
+                        highlightEpoch = nextHighlightEpoch
+                    )
+                }
+                tocHighlightJob?.cancel()
+                tocHighlightJob = viewModelScope.launch {
+                    delay(tocHighlightDurationMs)
+                    _uiState.update { current ->
+                        if (current.highlightEpoch == nextHighlightEpoch) {
+                            current.copy(highlightedBlockId = null)
+                        } else {
+                            current
+                        }
+                    }
+                }
+            }
+            is TableOfContentsBlock -> {
+                _uiState.update { current ->
+                    current.copy(
+                        currentPageNumber = resolvedPage,
+                        selection = ActiveSelection(blockId = targetBlock.id, startOffset = 0, endOffset = 0),
                         selectionCommandEpoch = current.selectionCommandEpoch + 1L
                     )
                 }
@@ -363,6 +400,7 @@ class EditorViewModel(
                 val firstCellId = targetBlock.rows.firstOrNull()?.cells?.firstOrNull()?.id
                 _uiState.update { current ->
                     current.copy(
+                        currentPageNumber = resolvedPage,
                         selection = ActiveSelection(
                             blockId = targetBlock.id,
                             cellId = firstCellId,
@@ -375,6 +413,7 @@ class EditorViewModel(
             is ImageBlock -> {
                 _uiState.update { current ->
                     current.copy(
+                        currentPageNumber = resolvedPage,
                         selection = ActiveSelection(blockId = targetBlock.id),
                         selectionCommandEpoch = current.selectionCommandEpoch + 1L
                     )
@@ -2033,10 +2072,26 @@ class EditorViewModel(
 
     fun insertPageBreak() {
         val pageBreak = PageBreakBlock()
+        val normalFormat = FormattingEngine.stylePresetFormat(ParagraphStyleType.NORMAL)
         val trailingParagraph = ParagraphBlock(
-            runs = listOf(TextRun("", FormattingEngine.stylePresetFormat(ParagraphStyleType.NORMAL)))
+            runs = listOf(TextRun("", normalFormat))
         )
         insertBlocksAfterSelection(listOf(pageBreak, trailingParagraph))
+        val targetPage = _uiState.value.pages
+            .firstOrNull { page -> page.blocks.any { it.id == trailingParagraph.id } }
+            ?.pageNumber
+            ?: _uiState.value.currentPageNumber
+        _uiState.update { state ->
+            state.copy(
+                currentPageNumber = targetPage,
+                selection = ActiveSelection(blockId = trailingParagraph.id, startOffset = 0, endOffset = 0),
+                activeFormat = normalFormat,
+                activeParagraphStyle = ParagraphStyleType.NORMAL,
+                activeAlignment = TextAlignment.LEFT,
+                activeListType = ListStyleType.NONE,
+                selectionCommandEpoch = state.selectionCommandEpoch + 1L
+            )
+        }
         postToast("Salto de página insertado")
     }
 
@@ -3027,11 +3082,12 @@ class EditorViewModel(
         val current = _uiState.value.document
         val rawUpdated = transform(current)
         if (rawUpdated == current) return
-        val updated = if (rawUpdated.academicConfig.style != AcademicFormatStyle.NONE) {
+        val academicSynced = if (rawUpdated.academicConfig.style != AcademicFormatStyle.NONE) {
             AcademicCitationEngine.synchronizeDocument(rawUpdated)
         } else {
             rawUpdated
         }
+        val updated = TocService.evaluateOutdatedState(academicSynced)
         if (updated == current) return
         if (recordHistory) {
             undoRedo.recordSnapshot(current)
@@ -3059,6 +3115,9 @@ class EditorViewModel(
             )
         }
         scheduleAutosave()
+        if (state.autoUpdateTocEnabled && updated.blocks.any { it is TableOfContentsBlock && it.isOutdated }) {
+            scheduleDebouncedTocAutoRefresh()
+        }
     }
 
     private fun postToast(message: String) {
@@ -3729,6 +3788,179 @@ class EditorViewModel(
                 endOffset = fullText.length,
                 text = fullText
             )
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Automatic Table of Contents (Tabla de contenido / Índice automático)
+    // ---------------------------------------------------------------------------------------------
+
+    fun openTocOptions() {
+        _uiState.update { it.copy(activeDialog = EditorDialog.TocOptions) }
+    }
+
+    fun insertAutomaticToc(
+        maxLevel: Int = 3,
+        includeSubtitle: Boolean = false,
+        leaderStyle: TocLeaderStyle = TocLeaderStyle.DOTS
+    ) {
+        val hadExisting = _uiState.value.document.blocks.any { it is TableOfContentsBlock }
+        tocAutoRefreshJob?.cancel()
+        mutateDocument { doc ->
+            TocService.insertOrReplaceToc(
+                document = doc,
+                insertIndex = 0,
+                maxLevel = maxLevel.coerceIn(1, 5),
+                includeSubtitle = includeSubtitle,
+                leaderStyle = leaderStyle
+            )
+        }
+        val toc = TocService.findFirstTocBlock(_uiState.value.document)
+        if (toc != null) {
+            _uiState.update { state ->
+                state.copy(
+                    currentPageNumber = 1,
+                    selection = ActiveSelection(blockId = toc.id, startOffset = 0, endOffset = 0),
+                    selectionCommandEpoch = state.selectionCommandEpoch + 1L
+                )
+            }
+            val count = toc.entries.size
+            val msg = if (hadExisting) {
+                "Tabla de contenido actualizada ($count encabezados)"
+            } else {
+                "Tabla de contenido insertada ($count encabezados)"
+            }
+            postToast(msg)
+        }
+    }
+
+    fun refreshTableOfContents() {
+        tocAutoRefreshJob?.cancel()
+        val hadToc = _uiState.value.document.blocks.any { it is TableOfContentsBlock }
+        if (!hadToc) {
+            postToast("No hay ninguna tabla de contenido para actualizar")
+            return
+        }
+        mutateDocument { doc ->
+            TocService.refreshAllTocBlocks(doc)
+        }
+        val count = TocService.findFirstTocBlock(_uiState.value.document)?.entries?.size ?: 0
+        postToast("Tabla de contenido actualizada ($count encabezados)")
+    }
+
+    fun removeTableOfContents(tocBlockId: String? = null) {
+        tocAutoRefreshJob?.cancel()
+        val currentDoc = _uiState.value.document
+        if (currentDoc.blocks.none { it is TableOfContentsBlock }) return
+
+        mutateDocument { doc ->
+            if (tocBlockId != null) {
+                TocService.removeTocBlock(doc, tocBlockId)
+            } else {
+                TocService.removeAllTocBlocks(doc)
+            }
+        }
+        val nextParagraph = _uiState.value.document.blocks.filterIsInstance<ParagraphBlock>().firstOrNull()
+        if (nextParagraph != null) {
+            _uiState.update { state ->
+                if (state.selection.blockId == tocBlockId || tocBlockId == null) {
+                    state.copy(
+                        selection = ActiveSelection(blockId = nextParagraph.id, startOffset = 0, endOffset = 0)
+                    )
+                } else state
+            }
+        }
+        postToast("Tabla de contenido eliminada")
+    }
+
+    fun setAutoUpdateTocEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(autoUpdateTocEnabled = enabled) }
+        if (enabled && _uiState.value.document.blocks.any { it is TableOfContentsBlock && it.isOutdated }) {
+            scheduleDebouncedTocAutoRefresh()
+        } else if (!enabled) {
+            tocAutoRefreshJob?.cancel()
+        }
+    }
+
+    fun selectTocBlock(tocBlockId: String) {
+        _uiState.update { state ->
+            state.copy(
+                selection = ActiveSelection(blockId = tocBlockId, startOffset = 0, endOffset = 0),
+                isContextMenuVisible = false
+            )
+        }
+    }
+
+    fun clearTocSelection() {
+        val selectedId = _uiState.value.selection.blockId ?: return
+        val isTocSelected = _uiState.value.document.blocks
+            .filterIsInstance<TableOfContentsBlock>()
+            .any { it.id == selectedId }
+        if (!isTocSelected) return
+        _uiState.update { state ->
+            state.copy(
+                selection = ActiveSelection(blockId = null, startOffset = 0, endOffset = 0),
+                isContextMenuVisible = false
+            )
+        }
+    }
+
+    fun navigateToTocEntry(entry: TocEntry) {
+        val state = _uiState.value
+        val blocks = state.document.blocks
+        val targetBlock = blocks.firstOrNull { it.id == entry.id }
+            ?: blocks.getOrNull(entry.blockIndex)
+            ?: return
+
+        val resolvedPage = state.pages
+            .firstOrNull { page -> page.blocks.any { it.id == targetBlock.id } }
+            ?.pageNumber
+            ?: entry.pageNumber.coerceIn(1, state.pages.size.coerceAtLeast(1))
+
+        val nextHighlightEpoch = state.highlightEpoch + 1L
+        _uiState.update { current ->
+            val paragraph = targetBlock as? ParagraphBlock
+            val resolvedFormat = paragraph?.let { FormattingEngine.extractFormatForSelection(it, 0, 0) } ?: current.activeFormat
+            current.copy(
+                currentPageNumber = resolvedPage,
+                selection = ActiveSelection(blockId = targetBlock.id, startOffset = 0, endOffset = 0),
+                activeFormat = resolvedFormat,
+                activeParagraphStyle = paragraph?.styleType ?: current.activeParagraphStyle,
+                activeAlignment = paragraph?.alignment ?: current.activeAlignment,
+                activeLineSpacing = paragraph?.lineSpacing ?: current.activeLineSpacing,
+                activeListType = paragraph?.listType ?: current.activeListType,
+                selectionCommandEpoch = current.selectionCommandEpoch + 1L,
+                highlightedBlockId = targetBlock.id,
+                highlightEpoch = nextHighlightEpoch,
+                isContextMenuVisible = false
+            )
+        }
+
+        tocHighlightJob?.cancel()
+        tocHighlightJob = viewModelScope.launch {
+            delay(tocHighlightDurationMs)
+            _uiState.update { current ->
+                if (current.highlightEpoch == nextHighlightEpoch) {
+                    current.copy(highlightedBlockId = null)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    private fun scheduleDebouncedTocAutoRefresh() {
+        tocAutoRefreshJob?.cancel()
+        tocAutoRefreshJob = viewModelScope.launch {
+            delay(tocAutoUpdateDebounceMs)
+            val currentDoc = _uiState.value.document
+            if (_uiState.value.autoUpdateTocEnabled &&
+                currentDoc.blocks.any { it is TableOfContentsBlock && it.isOutdated }
+            ) {
+                mutateDocument(recordHistory = false) { doc ->
+                    TocService.refreshAllTocBlocks(doc)
+                }
+            }
         }
     }
 

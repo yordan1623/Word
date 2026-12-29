@@ -25,11 +25,13 @@ import com.example.domain.model.TableBorderStyle
 import com.example.domain.model.TableBorders
 import com.example.domain.model.TableCellModel
 import com.example.domain.model.TableCellPadding
+import com.example.domain.model.TableOfContentsBlock
 import com.example.domain.model.TableRowModel
 import com.example.domain.model.TextAlignment
 import com.example.domain.model.TextRun
 import com.example.domain.model.TextScript
 import com.example.domain.model.TextStyleFormat
+import com.example.domain.model.TocLeaderStyle
 import com.example.ui.theme.DocumentFonts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -361,12 +363,44 @@ class DocxService(private val context: Context) {
                 is PageBreakBlock -> {
                     sb.append("""<w:p><w:r><w:br w:type="page"/></w:r></w:p>""")
                 }
+                is TableOfContentsBlock -> {
+                    appendTocXml(sb, block, document.pageSetup.themePreset.primaryHeadingArgb)
+                }
             }
         }
 
         appendSectionPropertiesXml(sb, document.pageSetup, pageNumRelId, isHeaderPageNum)
         sb.append("</w:body></w:document>")
         return sb.toString()
+    }
+
+    private fun appendTocXml(
+        sb: StringBuilder,
+        toc: TableOfContentsBlock,
+        headingArgb: Long
+    ) {
+        val hexColor = String.format("%06X", headingArgb and 0xFFFFFFL)
+        sb.append("""<w:p><w:pPr><w:spacing w:before="120" w:after="140"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="$hexColor"/></w:pBdr></w:pPr>""")
+        sb.append("""<w:r><w:rPr><w:b/><w:color w:val="$hexColor"/><w:sz w:val="28"/></w:rPr><w:t>${escapeXml(toc.title)}</w:t></w:r></w:p>""")
+
+        val leaderAttr = when (toc.leaderStyle) {
+            TocLeaderStyle.DOTS -> """w:leader="dot""""
+            TocLeaderStyle.DASHES -> """w:leader="hyphen""""
+            TocLeaderStyle.NONE -> """w:leader="none""""
+        }
+        toc.entries.forEach { entry ->
+            val indentTwips = ((entry.level - 1).coerceAtLeast(0)) * 320
+            val szHalfPt = when (entry.level) {
+                1 -> 24
+                2 -> 22
+                else -> 20
+            }
+            val boldTag = if (entry.level == 1) "<w:b/>" else ""
+            sb.append("""<w:p><w:pPr><w:ind w:left="$indentTwips"/><w:spacing w:after="60"/><w:tabs><w:tab w:val="right" $leaderAttr w:pos="9000"/></w:tabs></w:pPr>""")
+            sb.append("""<w:r><w:rPr>$boldTag<w:sz w:val="$szHalfPt"/></w:rPr><w:t xml:space="preserve">${escapeXml(entry.title)}</w:t></w:r>""")
+            sb.append("""<w:r><w:tab/></w:r>""")
+            sb.append("""<w:r><w:rPr>$boldTag<w:sz w:val="$szHalfPt"/></w:rPr><w:t>${entry.pageNumber}</w:t></w:r></w:p>""")
+        }
     }
 
     private fun appendParagraphXml(sb: StringBuilder, paragraph: ParagraphBlock) {

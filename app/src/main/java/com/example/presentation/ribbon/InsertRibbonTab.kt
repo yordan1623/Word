@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.GridOn
@@ -37,7 +37,7 @@ fun InsertRibbonTab(actions: RibbonActions) {
         RibbonGroupSection(title = "Páginas") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 RibbonLargeAction(
-                    icon = Icons.Filled.Article,
+                    icon = Icons.AutoMirrored.Filled.Article,
                     label = "Portada",
                     active = false,
                     testTag = "insert_cover_header",

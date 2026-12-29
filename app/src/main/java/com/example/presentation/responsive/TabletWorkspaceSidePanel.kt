@@ -19,11 +19,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.TableChart
@@ -55,6 +55,7 @@ import com.example.domain.model.ImageBlock
 import com.example.domain.model.ParagraphBlock
 import com.example.domain.model.ParagraphStyleType
 import com.example.domain.model.TableBlock
+import com.example.domain.model.TableOfContentsBlock
 import com.example.presentation.state.TabletSidePanelTab
 import com.example.ui.theme.LocalWordPalette
 import com.example.ui.theme.WordBluePrimary
@@ -71,6 +72,7 @@ private data class OutlineEntry(
 )
 
 private enum class OutlineKind {
+    TOC,
     HEADING_1,
     HEADING_2,
     TABLE,
@@ -136,6 +138,14 @@ fun TabletWorkspaceSidePanel(
                         val label = block.caption.ifBlank { "Tabla $tableIndex (${block.rows.size}×${block.columnCount})" }
                         add(OutlineEntry(block.id, label, "${block.rows.size} filas · ${block.columnCount} col.", 1, OutlineKind.TABLE))
                     }
+                    is TableOfContentsBlock -> {
+                        val subtitle = if (block.isOutdated) {
+                            "${block.entries.size} entradas · Desactualizada"
+                        } else {
+                            "${block.entries.size} entradas · Índice automático"
+                        }
+                        add(OutlineEntry(block.id, block.title, subtitle, 0, OutlineKind.TOC))
+                    }
                     is ImageBlock -> {
                         imageIndex++
                         val label = block.caption.ifBlank { "Imagen $imageIndex" }
@@ -196,7 +206,7 @@ fun TabletWorkspaceSidePanel(
                             ) {
                                 Icon(
                                     imageVector = if (tab == TabletSidePanelTab.OUTLINE) {
-                                        Icons.Filled.FormatListBulleted
+                                        Icons.AutoMirrored.Filled.FormatListBulleted
                                     } else {
                                         Icons.Filled.FolderOpen
                                     },
@@ -430,6 +440,7 @@ private fun OutlineAndPagesPane(
                         horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         val icon = when (entry.kind) {
+                            OutlineKind.TOC -> Icons.AutoMirrored.Filled.FormatListBulleted
                             OutlineKind.TABLE -> Icons.Filled.TableChart
                             OutlineKind.IMAGE -> Icons.Filled.Image
                             else -> Icons.Filled.Description

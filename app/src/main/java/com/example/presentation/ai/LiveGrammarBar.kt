@@ -142,7 +142,7 @@ fun LiveAiGrammarBar(
                 }
 
                 hasIssues -> {
-                    val grammar = aiState.liveGrammarResult!!
+                    val grammar = aiState.liveGrammarResult
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

@@ -1,11 +1,16 @@
 package com.example.presentation.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -125,7 +131,8 @@ data class TableEditorCallbacks(
     val onToggleBandedRows: (blockId: String) -> Unit,
     val onAdjustColumnWidth: (blockId: String, delta: Float) -> Unit,
     val onDistributeColumns: (blockId: String) -> Unit,
-    val onDeleteTable: (blockId: String) -> Unit
+    val onDeleteTable: (blockId: String) -> Unit,
+    val onDeselectTable: () -> Unit = {}
 )
 
 private data class VisibleCellPlacement(
@@ -232,20 +239,39 @@ fun TableBlockEditor(
         }
     }
 
+    // Reset transient sub-menus immediately whenever the table loses selection
+    LaunchedEffect(isTableSelected) {
+        if (!isTableSelected) {
+            isRangeSelectMode = false
+            showDeleteMenu = false
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = (6f * zoomScale).dp)
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { /* Absorb taps inside table & floating bar so outer canvas detector does not close it */ })
+            }
             .testTag("table_block_${table.id}"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Contextual Desktop-Class Table Design & Layout Bar when focused
         val palette = LocalWordPalette.current
-        AnimatedVisibility(visible = isTableSelected) {
+        AnimatedVisibility(
+            visible = isTableSelected,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 6.dp),
+                    .padding(bottom = 6.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { /* Absorb taps inside floating table toolbar */ })
+                    }
+                    .testTag("table_floating_toolbar"),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Surface(
@@ -304,6 +330,11 @@ fun TableBlockEditor(
                             }
                             TableToolChip("+ Col →", Icons.Filled.ViewColumn, "table_add_col_right") {
                                 callbacks.onInsertColumnRight(table.id)
+                            }
+                            TableToolChip("Cerrar", Icons.Filled.Close, "table_floating_toolbar_close") {
+                                isRangeSelectMode = false
+                                showDeleteMenu = false
+                                callbacks.onDeselectTable()
                             }
                         }
 
@@ -527,8 +558,8 @@ fun TableBlockEditor(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (hasMultiCellRange && activeRange != null) {
-                                        "Rango seleccionado: ${activeRange.rowCount}×${activeRange.colCount} (${selectedAnchorIds.size} celdas)"
+                                    text = if (hasMultiCellRange) {
+                                        "Rango seleccionado: ${activeRange!!.rowCount}×${activeRange.colCount} (${selectedAnchorIds.size} celdas)"
                                     } else {
                                         "Modo selección de rango: toca o arrastra hasta la celda final."
                                     },

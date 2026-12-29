@@ -97,6 +97,7 @@ sealed interface EditorDialog {
     data object CitationManager : EditorDialog
     data object AiSettings : EditorDialog
     data object AiAssistant : EditorDialog
+    data object TocOptions : EditorDialog
 }
 
 data class AiAssistantUiState(
@@ -169,6 +170,9 @@ data class EditorUiState(
     val isDictating: Boolean = false,
     val toggleDictationEpoch: Long = 0L,
     val aiState: AiAssistantUiState = AiAssistantUiState(),
+    val highlightedBlockId: String? = null,
+    val highlightEpoch: Long = 0L,
+    val autoUpdateTocEnabled: Boolean = false,
     val activeDialog: EditorDialog = EditorDialog.None,
     val statusToast: String? = null
 )

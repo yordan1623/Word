@@ -76,4 +76,9 @@
     <string name="cd_ai_settings">Configuración de API de IA</string>
     <string name="cd_ai_toggle_key_visibility">Mostrar u ocultar clave de API</string>
     <string name="cd_ai_live_grammar">Corrección gramatical en tiempo real con IA</string>
+    <string name="cd_close_dialog">Cerrar diálogo</string>
+    <string name="cd_toc_outdated">Tabla de contenido desactualizada, pulsar para actualizar</string>
+    <string name="cd_toc_refresh">Actualizar tabla de contenido</string>
+    <string name="cd_toc_customize">Personalizar tabla de contenido</string>
+    <string name="cd_toc_delete">Eliminar tabla de contenido</string>
 </resources>

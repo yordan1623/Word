@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -29,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.model.AcademicFormatStyle
 import com.example.domain.model.ParagraphStyleType
+import com.example.domain.model.TableOfContentsBlock
 import com.example.presentation.state.EditorUiState
 
 @Composable
@@ -38,6 +40,7 @@ fun ReferencesRibbonTab(
 ) {
     val config = uiState.document.academicConfig
     val style = config.style
+    val existingToc = uiState.document.blocks.filterIsInstance<TableOfContentsBlock>().firstOrNull()
     var showQuickInsertMenu by remember { mutableStateOf(false) }
 
     Row(
@@ -47,6 +50,21 @@ fun ReferencesRibbonTab(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // Group 0: Tabla de contenido (Índice automático)
+        RibbonGroupSection(title = "Tabla de contenido") {
+            RibbonLargeAction(
+                icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+                label = when {
+                    existingToc?.isOutdated == true -> "Tabla de\ncontenido (!)"
+                    existingToc != null -> "Tabla de\ncontenido"
+                    else -> "Tabla de\ncontenido"
+                },
+                active = existingToc != null,
+                testTag = "ref_table_of_contents",
+                onClick = actions.onOpenTocOptions
+            )
+        }
+
         // Group 1: Formato académico (APA 7 / Vancouver) & Numeración de páginas
         RibbonGroupSection(title = "Formato académico") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

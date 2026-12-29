@@ -26,11 +26,14 @@ import com.example.domain.model.TableBorderStyle
 import com.example.domain.model.TableBorders
 import com.example.domain.model.TableCellModel
 import com.example.domain.model.TableCellPadding
+import com.example.domain.model.TableOfContentsBlock
 import com.example.domain.model.TableRowModel
 import com.example.domain.model.TextAlignment
 import com.example.domain.model.TextRun
 import com.example.domain.model.TextScript
 import com.example.domain.model.TextStyleFormat
+import com.example.domain.model.TocEntry
+import com.example.domain.model.TocLeaderStyle
 import com.example.ui.theme.DocumentFonts
 import org.json.JSONArray
 import org.json.JSONObject
@@ -276,6 +279,27 @@ object DocumentJsonMapper {
             put("wrapMarginDp", block.wrapMarginDp.toDouble())
             put("opacity", block.opacity.toDouble())
         }
+        is TableOfContentsBlock -> JSONObject().apply {
+            put("type", "toc")
+            put("id", block.id)
+            put("title", block.title)
+            put("maxLevel", block.maxLevel)
+            put("includeSubtitle", block.includeSubtitle)
+            put("leaderStyle", block.leaderStyle.name)
+            put("isOutdated", block.isOutdated)
+            put("lastUpdatedAt", block.lastUpdatedAt)
+            val entriesArr = JSONArray()
+            for (entry in block.entries) {
+                entriesArr.put(JSONObject().apply {
+                    put("id", entry.id)
+                    put("title", entry.title)
+                    put("level", entry.level)
+                    put("pageNumber", entry.pageNumber)
+                    put("blockIndex", entry.blockIndex)
+                })
+            }
+            put("entries", entriesArr)
+        }
     }
 
     private fun encodeRun(run: TextRun): JSONObject = JSONObject().apply {
@@ -414,6 +438,32 @@ object DocumentJsonMapper {
                 wrapMarginDp = obj.optDouble("wrapMarginDp", 12.0).toFloat(),
                 opacity = obj.optDouble("opacity", 1.0).toFloat()
             )
+            "toc" -> {
+                val entriesArr = obj.optJSONArray("entries") ?: JSONArray()
+                val entries = mutableListOf<TocEntry>()
+                for (i in 0 until entriesArr.length()) {
+                    val eObj = entriesArr.optJSONObject(i) ?: continue
+                    entries.add(
+                        TocEntry(
+                            id = eObj.optString("id", ""),
+                            title = eObj.optString("title", ""),
+                            level = eObj.optInt("level", 1).coerceIn(1, 5),
+                            pageNumber = eObj.optInt("pageNumber", 1).coerceAtLeast(1),
+                            blockIndex = eObj.optInt("blockIndex", 0).coerceAtLeast(0)
+                        )
+                    )
+                }
+                TableOfContentsBlock(
+                    id = id,
+                    title = obj.optString("title", "Tabla de contenido"),
+                    maxLevel = obj.optInt("maxLevel", 3).coerceIn(1, 5),
+                    includeSubtitle = obj.optBoolean("includeSubtitle", false),
+                    leaderStyle = parseEnum(obj.optString("leaderStyle"), TocLeaderStyle.DOTS),
+                    entries = entries,
+                    isOutdated = obj.optBoolean("isOutdated", false),
+                    lastUpdatedAt = obj.optLong("lastUpdatedAt", System.currentTimeMillis())
+                )
+            }
             else -> null
         }
     }

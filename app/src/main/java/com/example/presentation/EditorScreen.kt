@@ -48,8 +48,10 @@ import com.example.data.docx.DocxService
 import com.example.data.media.DocumentImageStorage
 import com.example.data.storage.ExportDocumentFormat
 import com.example.domain.engine.TableEngine
+import com.example.domain.engine.TocService
 import com.example.domain.model.ImageBlock
 import com.example.domain.model.TableBlock
+import com.example.domain.model.TableOfContentsBlock
 import com.example.presentation.components.DocumentCanvas
 import com.example.presentation.components.DocumentCanvasCallbacks
 import com.example.presentation.components.DocumentLibraryDialog
@@ -65,6 +67,8 @@ import com.example.presentation.components.RevisionHistoryDialog
 import com.example.presentation.components.SaveDocumentDialog
 import com.example.presentation.components.TableBordersAndShadingDialog
 import com.example.presentation.components.TableEditorCallbacks
+import com.example.presentation.components.TocBlockCallbacks
+import com.example.presentation.components.TocOptionsSheetDialog
 import com.example.presentation.components.TopTitleBar
 import com.example.presentation.components.WordStatsDialog
 import com.example.presentation.components.WordStatusBar
@@ -223,12 +227,24 @@ fun EditorScreen(
             .filterIsInstance<ImageBlock>()
             .any { it.id == uiState.selection.blockId }
     }
+    val hasSelectedTable = remember(uiState.document.blocks, uiState.selection.blockId) {
+        uiState.document.blocks
+            .filterIsInstance<TableBlock>()
+            .any { it.id == uiState.selection.blockId }
+    }
+    val hasSelectedToc = remember(uiState.document.blocks, uiState.selection.blockId) {
+        uiState.document.blocks
+            .filterIsInstance<TableOfContentsBlock>()
+            .any { it.id == uiState.selection.blockId }
+    }
 
-    // Intercept system back button cleanly across dialogs, dictation, selected images, context menu, search bar, Focus/Reading modes, and Editor -> Start Screen
+    // Intercept system back button cleanly across dialogs, dictation, selected floating elements, context menu, search bar, Focus/Reading modes, and Editor -> Start Screen
     BackHandler(
         enabled = uiState.activeDialog != EditorDialog.None ||
             dictationSession.state.isListening ||
             hasSelectedImage ||
+            hasSelectedTable ||
+            hasSelectedToc ||
             uiState.isContextMenuVisible ||
             uiState.isSearchBarVisible ||
             uiState.workspaceMode != EditorWorkspaceMode.STANDARD ||
@@ -238,6 +254,8 @@ fun EditorScreen(
             uiState.activeDialog != EditorDialog.None -> viewModel.dismissDialog()
             dictationSession.state.isListening -> dictationSession.stopDictation()
             hasSelectedImage -> viewModel.clearImageSelection()
+            hasSelectedTable -> viewModel.clearTableSelection()
+            hasSelectedToc -> viewModel.clearTocSelection()
             uiState.isContextMenuVisible -> viewModel.dismissContextMenu()
             uiState.isSearchBarVisible -> viewModel.toggleSearchBar()
             uiState.workspaceMode != EditorWorkspaceMode.STANDARD -> viewModel.setWorkspaceMode(EditorWorkspaceMode.STANDARD)
@@ -305,6 +323,7 @@ fun EditorScreen(
             onToggleSearchBar = viewModel::toggleSearchBar,
             onRunProofing = viewModel::runProofing,
             onOpenLanguagePicker = { viewModel.openDialog(EditorDialog.LanguagePicker) },
+            onOpenTocOptions = viewModel::openTocOptions,
             onOpenAcademicSetup = {
                 viewModel.openAcademicSetupDialog(createNewDocument = false)
             },
@@ -364,7 +383,8 @@ fun EditorScreen(
                 onToggleBandedRows = viewModel::toggleTableBandedRows,
                 onAdjustColumnWidth = viewModel::adjustTableColumnWidth,
                 onDistributeColumns = viewModel::distributeTableColumns,
-                onDeleteTable = viewModel::deleteTable
+                onDeleteTable = viewModel::deleteTable,
+                onDeselectTable = viewModel::clearTableSelection
             ),
             imageCallbacks = ImageEditorCallbacks(
                 onSelectImage = viewModel::selectImageBlock,
@@ -376,6 +396,14 @@ fun EditorScreen(
                 onChangeAlignment = viewModel::updateImageAlignment,
                 onChangeOpacity = viewModel::updateImageOpacity,
                 onDeleteImage = viewModel::deleteImageBlock
+            ),
+            tocCallbacks = TocBlockCallbacks(
+                onSelectToc = viewModel::selectTocBlock,
+                onDeselectToc = viewModel::clearTocSelection,
+                onEntryClick = viewModel::navigateToTocEntry,
+                onRefreshToc = viewModel::refreshTableOfContents,
+                onCustomizeToc = viewModel::openTocOptions,
+                onDeleteToc = { tocId -> viewModel.removeTableOfContents(tocId) }
             )
         )
     }
@@ -861,5 +889,30 @@ fun EditorScreen(
             onOpenSettings = viewModel::openAiSettings,
             onDismiss = viewModel::dismissDialog
         )
+        EditorDialog.TocOptions -> {
+            val existingToc = TocService.findFirstTocBlock(uiState.document)
+            val headingCount = TocService.extractEntries(
+                document = uiState.document,
+                maxLevel = 5,
+                includeSubtitle = existingToc?.includeSubtitle ?: false
+            ).size
+            TocOptionsSheetDialog(
+                existingToc = existingToc,
+                headingCount = headingCount,
+                themePreset = uiState.document.pageSetup.themePreset,
+                autoUpdateEnabled = uiState.autoUpdateTocEnabled,
+                onInsertAutomatic = { maxLvl, includeSub, leader ->
+                    viewModel.insertAutomaticToc(
+                        maxLevel = maxLvl,
+                        includeSubtitle = includeSub,
+                        leaderStyle = leader
+                    )
+                },
+                onRefreshToc = viewModel::refreshTableOfContents,
+                onRemoveToc = { viewModel.removeTableOfContents() },
+                onToggleAutoUpdate = viewModel::setAutoUpdateTocEnabled,
+                onDismiss = viewModel::dismissDialog
+            )
+        }
     }
 }

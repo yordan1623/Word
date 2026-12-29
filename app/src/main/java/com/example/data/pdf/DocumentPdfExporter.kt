@@ -55,8 +55,10 @@ import com.example.domain.model.ParagraphStyleType
 import com.example.domain.model.TableBlock
 import com.example.domain.model.TableBorderLineType
 import com.example.domain.model.TableBorderStyle
+import com.example.domain.model.TableOfContentsBlock
 import com.example.domain.model.TextAlignment
 import com.example.domain.model.TextScript
+import com.example.domain.model.TocLeaderStyle
 import com.example.ui.theme.DocumentFonts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -138,6 +140,14 @@ private sealed interface PdfDrawItem {
     ) : PdfDrawItem {
         override val heightPt: Float
             get() = imageHeightPt + 12f
+    }
+
+    data class TocItem(
+        val toc: TableOfContentsBlock,
+        val accentColor: Int
+    ) : PdfDrawItem {
+        override val heightPt: Float
+            get() = 34f + (toc.entries.size.coerceAtLeast(1) * 18f) + 16f
     }
 }
 
@@ -276,6 +286,20 @@ object DocumentPdfExporter {
                 is DividerBlock -> {
                     numberedCounter = 0
                     val item = PdfDrawItem.DividerItem(dividerColorInt)
+                    if (currentPage.items.isNotEmpty() && usedHeight + item.heightPt > contentHeightBudget) {
+                        pages.add(currentPage)
+                        currentPage = PdfPagePlan()
+                        usedHeight = 0f
+                    }
+                    currentPage.items.add(item)
+                    usedHeight += item.heightPt
+                }
+                is TableOfContentsBlock -> {
+                    numberedCounter = 0
+                    val item = PdfDrawItem.TocItem(
+                        toc = block,
+                        accentColor = setup.themePreset.primaryHeadingArgb.toInt()
+                    )
                     if (currentPage.items.isNotEmpty() && usedHeight + item.heightPt > contentHeightBudget) {
                         pages.add(currentPage)
                         currentPage = PdfPagePlan()
@@ -469,6 +493,16 @@ object DocumentPdfExporter {
                             }
                             val midY = cursorY + item.heightPt / 2f
                             canvas.drawLine(contentLeft, midY, contentLeft + contentWidth, midY, linePaint)
+                            cursorY += item.heightPt
+                        }
+                        is PdfDrawItem.TocItem -> {
+                            drawTocBlock(
+                                canvas = canvas,
+                                item = item,
+                                left = contentLeft,
+                                top = cursorY,
+                                contentWidth = contentWidth
+                            )
                             cursorY += item.heightPt
                         }
                     }
@@ -1011,6 +1045,107 @@ object DocumentPdfExporter {
         if (table.borders.style == TableBorderStyle.OUTSIDE_ONLY) {
             val outerRect = RectF(left, rowOffsets.first(), left + item.totalWidth, rowOffsets.last())
             canvas.drawRect(outerRect, borderPaint)
+        }
+    }
+
+    private fun drawTocBlock(
+        canvas: Canvas,
+        item: PdfDrawItem.TocItem,
+        left: Float,
+        top: Float,
+        contentWidth: Float
+    ) {
+        val toc = item.toc
+        val right = left + contentWidth
+        var y = top + 6f
+
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = 14f
+            color = item.accentColor
+        }
+        canvas.drawText(toc.title, left, y + 14f, titlePaint)
+        y += 20f
+
+        val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = item.accentColor
+            alpha = 110
+            strokeWidth = 0.9f
+        }
+        canvas.drawLine(left, y, right, y, dividerPaint)
+        y += 10f
+
+        if (toc.entries.isEmpty()) {
+            val emptyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC)
+                textSize = 10f
+                color = 0xFF6B7485.toInt()
+            }
+            canvas.drawText(
+                "No se encontraron encabezados (Título 1 a Título 5).",
+                left,
+                y + 11f,
+                emptyPaint
+            )
+            return
+        }
+
+        val pagePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            textSize = 10f
+            color = 0xFF1F2A3C.toInt()
+            textAlign = Paint.Align.RIGHT
+        }
+        val leaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF94A3B8.toInt()
+            strokeWidth = 0.8f
+            pathEffect = when (toc.leaderStyle) {
+                com.example.domain.model.TocLeaderStyle.DOTS -> DashPathEffect(floatArrayOf(1.5f, 3.2f), 0f)
+                com.example.domain.model.TocLeaderStyle.DASHES -> DashPathEffect(floatArrayOf(5f, 3f), 0f)
+                com.example.domain.model.TocLeaderStyle.NONE -> null
+            }
+        }
+
+        toc.entries.forEach { entry ->
+            val indent = ((entry.level - 1).coerceIn(0, 4) * 14f)
+            val isLevel1 = entry.level <= 1
+            val rowPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = Typeface.create(
+                    Typeface.SANS_SERIF,
+                    if (isLevel1) Typeface.BOLD else Typeface.NORMAL
+                )
+                textSize = when (entry.level) {
+                    1 -> 11f
+                    2 -> 10.5f
+                    else -> 9.8f
+                }
+                color = if (isLevel1) 0xFF121C2D.toInt() else 0xFF2E3B4E.toInt()
+            }
+
+            val pageLabel = entry.pageNumber.toString()
+            val pageW = pagePaint.measureText(pageLabel)
+            val maxTitleW = (contentWidth - indent - pageW - 22f).coerceAtLeast(48f)
+            val ellipsized = android.text.TextUtils.ellipsize(
+                entry.title,
+                rowPaint,
+                maxTitleW,
+                android.text.TextUtils.TruncateAt.END
+            ).toString()
+
+            val baseline = y + 12f
+            canvas.drawText(ellipsized, left + indent, baseline, rowPaint)
+
+            if (toc.leaderStyle != com.example.domain.model.TocLeaderStyle.NONE) {
+                val titleW = rowPaint.measureText(ellipsized)
+                val leaderStart = left + indent + titleW + 6f
+                val leaderEnd = right - pageW - 6f
+                if (leaderEnd > leaderStart + 8f) {
+                    canvas.drawLine(leaderStart, baseline - 2f, leaderEnd, baseline - 2f, leaderPaint)
+                }
+            }
+
+            canvas.drawText(pageLabel, right, baseline, pagePaint)
+            y += 18f
         }
     }
 

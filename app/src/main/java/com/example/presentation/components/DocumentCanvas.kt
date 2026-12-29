@@ -1,6 +1,8 @@
 package com.example.presentation.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -28,6 +30,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.HorizontalDivider
@@ -84,6 +88,7 @@ import com.example.domain.engine.ParagraphLayoutEngine
 import com.example.domain.model.DividerBlock
 import com.example.domain.model.DocumentBlock
 import com.example.domain.model.DocumentPage
+import com.example.domain.model.DocumentThemePreset
 import com.example.domain.model.ImageBlock
 import com.example.domain.model.ImageWrapMode
 import com.example.domain.model.ListStyleType
@@ -94,7 +99,9 @@ import com.example.domain.model.ParagraphBlock
 import com.example.domain.model.ParagraphStyleType
 import com.example.domain.model.SearchMatch
 import com.example.domain.model.TableBlock
+import com.example.domain.model.TableOfContentsBlock
 import com.example.domain.model.TextAlignment
+import com.example.domain.model.TocEntry
 import com.example.domain.model.ViewLayoutMode
 import com.example.presentation.input.CursorAutoScrollCalculator
 import com.example.presentation.input.CursorChangeCause
@@ -111,6 +118,15 @@ import com.example.ui.theme.WordBlueLight
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
+data class TocBlockCallbacks(
+    val onSelectToc: (String) -> Unit = {},
+    val onDeselectToc: () -> Unit = {},
+    val onEntryClick: (TocEntry) -> Unit = {},
+    val onRefreshToc: () -> Unit = {},
+    val onCustomizeToc: () -> Unit = {},
+    val onDeleteToc: (String) -> Unit = {}
+)
+
 data class DocumentCanvasCallbacks(
     val onParagraphTextChanged: (blockId: String, newText: String, selection: TextRange) -> Unit,
     val onParagraphSelectionChanged: (blockId: String, selection: TextRange) -> Unit,
@@ -124,7 +140,8 @@ data class DocumentCanvasCallbacks(
     val onGestureFeedback: (String) -> Unit,
     val onOpenContextMenu: () -> Unit,
     val tableCallbacks: TableEditorCallbacks,
-    val imageCallbacks: ImageEditorCallbacks
+    val imageCallbacks: ImageEditorCallbacks,
+    val tocCallbacks: TocBlockCallbacks = TocBlockCallbacks()
 )
 
 private data class LiveParagraphIndentPreview(
@@ -229,11 +246,36 @@ fun DocumentCanvas(
             .filterIsInstance<ImageBlock>()
             .any { it.id == uiState.selection.blockId }
     }
+    val hasSelectedTable = remember(uiState.document.blocks, uiState.selection.blockId) {
+        uiState.document.blocks
+            .filterIsInstance<TableBlock>()
+            .any { it.id == uiState.selection.blockId }
+    }
+    val hasSelectedToc = remember(uiState.document.blocks, uiState.selection.blockId) {
+        uiState.document.blocks
+            .filterIsInstance<TableOfContentsBlock>()
+            .any { it.id == uiState.selection.blockId }
+    }
 
-    // Release text field focus whenever an image is selected so tapping back on any paragraph restores editing cleanly
-    LaunchedEffect(hasSelectedImage) {
-        if (hasSelectedImage) {
-            focusManager.clearFocus()
+    // Release text field focus whenever an image or TOC block is selected, or when a table is explicitly deselected to empty canvas
+    var wasTableSelected by remember { mutableStateOf(false) }
+    LaunchedEffect(hasSelectedImage, hasSelectedToc, hasSelectedTable, uiState.selection.blockId) {
+        if (hasSelectedImage || hasSelectedToc) {
+            focusManager.clearFocus(force = true)
+        } else if (wasTableSelected && !hasSelectedTable && uiState.selection.blockId == null) {
+            focusManager.clearFocus(force = true)
+        }
+        wasTableSelected = hasSelectedTable
+    }
+
+    val dismissFloatingSelection: () -> Unit = {
+        when {
+            hasSelectedImage -> callbacks.imageCallbacks.onDeselectImage()
+            hasSelectedTable -> {
+                focusManager.clearFocus(force = true)
+                callbacks.tableCallbacks.onDeselectTable()
+            }
+            hasSelectedToc -> callbacks.tocCallbacks.onDeselectToc()
         }
     }
 
@@ -241,12 +283,10 @@ fun DocumentCanvas(
         modifier = modifier
             .fillMaxSize()
             .background(palette.workspaceCanvas)
-            .pointerInput(hasSelectedImage) {
-                if (!hasSelectedImage) return@pointerInput
+            .pointerInput(hasSelectedImage, hasSelectedTable, hasSelectedToc) {
+                if (!hasSelectedImage && !hasSelectedTable && !hasSelectedToc) return@pointerInput
                 detectTapGestures(
-                    onTap = {
-                        callbacks.imageCallbacks.onDeselectImage()
-                    }
+                    onTap = { dismissFloatingSelection() }
                 )
             }
             .testTag("document_canvas_gesture_detector")
@@ -502,9 +542,15 @@ fun DocumentCanvas(
                                     } else {
                                         Color(setup.themePreset.primaryHeadingArgb)
                                     },
+                                    themePreset = setup.themePreset,
                                     zoomScale = zoomScale,
                                     activeSelection = uiState.selection,
+                                    highlightedBlockId = uiState.highlightedBlockId,
+                                    highlightEpoch = uiState.highlightEpoch,
                                     hasSelectedImage = hasSelectedImage,
+                                    hasSelectedTable = hasSelectedTable,
+                                    hasSelectedToc = hasSelectedToc,
+                                    onDismissFloatingSelection = dismissFloatingSelection,
                                     selectionCommandEpoch = uiState.selectionCommandEpoch,
                                     liveIndentOverride = liveIndentOverride,
                                     searchMatches = uiState.searchMatches,
@@ -588,9 +634,15 @@ private fun DocumentPageSheet(
     bottomMarginDp: Dp,
     pageBackgroundColor: Color,
     themeAccentColor: Color,
+    themePreset: DocumentThemePreset,
     zoomScale: Float,
     activeSelection: ActiveSelection,
+    highlightedBlockId: String?,
+    highlightEpoch: Long,
     hasSelectedImage: Boolean,
+    hasSelectedTable: Boolean,
+    hasSelectedToc: Boolean,
+    onDismissFloatingSelection: () -> Unit,
     selectionCommandEpoch: Long,
     liveIndentOverride: LiveParagraphIndentPreview?,
     searchMatches: List<SearchMatch>,
@@ -634,6 +686,12 @@ private fun DocumentPageSheet(
                 ambientColor = Color.Black.copy(alpha = 0.5f),
                 spotColor = Color.Black.copy(alpha = 0.6f)
             )
+            .pointerInput(hasSelectedImage, hasSelectedTable, hasSelectedToc) {
+                if (!hasSelectedImage && !hasSelectedTable && !hasSelectedToc) return@pointerInput
+                detectTapGestures(
+                    onTap = { onDismissFloatingSelection() }
+                )
+            }
             .testTag("document_page_${page.pageNumber}")
     ) {
         Box(
@@ -738,6 +796,8 @@ private fun DocumentPageSheet(
                                 listIndex = listNumberMap[block.id],
                                 searchMatches = blockMatches,
                                 isSelectedBlock = isBlockSelected,
+                                isTocJumpHighlighted = highlightedBlockId == block.id,
+                                highlightEpoch = highlightEpoch,
                                 programmaticSelectionRange = if (isBlockSelected) {
                                     TextRange(activeSelection.startOffset, activeSelection.endOffset)
                                 } else null,
@@ -831,11 +891,25 @@ private fun DocumentPageSheet(
                             )
                             runningYDp += 22f
                         }
+                        is TableOfContentsBlock -> {
+                            TableOfContentsBlockWidget(
+                                toc = block,
+                                themePreset = themePreset,
+                                zoomScale = zoomScale,
+                                isSelected = activeSelection.blockId == block.id,
+                                onSelect = { callbacks.tocCallbacks.onSelectToc(block.id) },
+                                onEntryClick = { entry -> callbacks.tocCallbacks.onEntryClick(entry) },
+                                onRefresh = callbacks.tocCallbacks.onRefreshToc,
+                                onCustomize = callbacks.tocCallbacks.onCustomizeToc,
+                                onDelete = { callbacks.tocCallbacks.onDeleteToc(block.id) }
+                            )
+                            runningYDp += 60f + (block.entries.size.coerceAtLeast(1) * 24f)
+                        }
                         is PageBreakBlock -> Unit
                     }
                 }
 
-                // Interactive bottom whitespace tap target: deselects active image first, or appends a fresh paragraph
+                // Interactive bottom whitespace tap target: deselects active image/table/TOC first, or appends a fresh paragraph
                 Spacer(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -844,8 +918,8 @@ private fun DocumentPageSheet(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = {
-                                if (hasSelectedImage) {
-                                    callbacks.imageCallbacks.onDeselectImage()
+                                if (hasSelectedImage || hasSelectedTable || hasSelectedToc) {
+                                    onDismissFloatingSelection()
                                 } else {
                                     callbacks.onAppendEmptyParagraph()
                                 }
@@ -953,6 +1027,8 @@ private fun ParagraphBlockEditor(
     listIndex: Int?,
     searchMatches: List<SearchMatch>,
     isSelectedBlock: Boolean,
+    isTocJumpHighlighted: Boolean = false,
+    highlightEpoch: Long = 0L,
     programmaticSelectionRange: TextRange?,
     selectionCommandEpoch: Long,
     cursorController: DocumentCursorScrollController,
@@ -1093,9 +1169,28 @@ private fun ParagraphBlockEditor(
         )
     }
 
+    val bringIntoViewRequester = remember(paragraph.id) { BringIntoViewRequester() }
+    LaunchedEffect(isTocJumpHighlighted, highlightEpoch) {
+        if (isTocJumpHighlighted && highlightEpoch > 0L) {
+            bringIntoViewRequester.bringIntoView()
+        }
+    }
+
+    val tocFlashColor by animateColorAsState(
+        targetValue = if (isTocJumpHighlighted) {
+            if (palette.isDark) Color(0x553B82F6) else Color(0x522B7CD3)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(durationMillis = if (isTocJumpHighlighted) 160 else 900),
+        label = "toc_jump_highlight"
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .background(tocFlashColor, RoundedCornerShape(4.dp))
             .padding(
                 start = rowStartDp.dp,
                 end = rowEndDp.dp,

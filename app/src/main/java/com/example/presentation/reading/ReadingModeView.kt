@@ -1,6 +1,7 @@
 package com.example.presentation.reading
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -98,8 +101,11 @@ import com.example.domain.model.ParagraphStyleType
 import com.example.domain.model.TableBlock
 import com.example.domain.model.TableBorderLineType
 import com.example.domain.model.TableBorderStyle
+import com.example.domain.model.TableOfContentsBlock
 import com.example.domain.model.TextAlignment
 import com.example.domain.model.TextScript
+import com.example.domain.model.TocEntry
+import com.example.domain.model.TocLeaderStyle
 import com.example.presentation.components.DocumentImageVisual
 import com.example.presentation.components.toComposeTextAlign
 import com.example.presentation.responsive.ResponsiveLayoutMetrics
@@ -331,6 +337,17 @@ fun ReadingModeView(
                     if (useTwoPageSpread) pages.chunked(2) else pages.map { listOf(it) }
                 }
                 val pagerState = rememberPagerState(pageCount = { spreads.size.coerceAtLeast(1) })
+                val jumpToTocEntryPaged: (TocEntry) -> Unit = { entry ->
+                    val spreadIndex = spreads.indexOfFirst { spread ->
+                        spread.any { p -> p.blocks.any { it.id == entry.id } }
+                    }.takeIf { it >= 0 }
+                        ?: spreads.indexOfFirst { spread ->
+                            spread.any { p -> p.pageNumber == entry.pageNumber }
+                        }.coerceAtLeast(0)
+                    scope.launch {
+                        pagerState.animateScrollToPage(spreadIndex.coerceIn(0, spreads.lastIndex.coerceAtLeast(0)))
+                    }
+                }
 
                 Column(modifier = Modifier.fillMaxSize()) {
                     HorizontalPager(
@@ -373,7 +390,8 @@ fun ReadingModeView(
                                                 inkColor = inkColor,
                                                 accentColor = accentColor,
                                                 isNight = isNight,
-                                                listNumberMap = listNumberMap
+                                                listNumberMap = listNumberMap,
+                                                onTocEntryClick = jumpToTocEntryPaged
                                             )
                                             Spacer(modifier = Modifier.height(16.dp))
                                             Text(
@@ -415,7 +433,8 @@ fun ReadingModeView(
                                             inkColor = inkColor,
                                             accentColor = accentColor,
                                             isNight = isNight,
-                                            listNumberMap = listNumberMap
+                                            listNumberMap = listNumberMap,
+                                            onTocEntryClick = jumpToTocEntryPaged
                                         )
                                         Spacer(modifier = Modifier.height(16.dp))
                                         Text(
@@ -486,34 +505,60 @@ fun ReadingModeView(
                 }
             } else {
                 // Continuous vertical reading flow with adaptive max measure on landscape tablets
+                val continuousListState = rememberLazyListState()
+                val allBlocks = uiState.document.blocks
+                val jumpToTocEntryContinuous: (TocEntry) -> Unit = { entry ->
+                    val targetIdx = allBlocks.indexOfFirst { it.id == entry.id }
+                        .takeIf { it >= 0 }
+                        ?: entry.blockIndex.coerceIn(0, allBlocks.lastIndex.coerceAtLeast(0))
+                    scope.launch {
+                        continuousListState.animateScrollToItem(targetIdx)
+                    }
+                }
                 LazyColumn(
+                    state = continuousListState,
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("reading_mode_continuous"),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    item {
+                    itemsIndexed(
+                        items = allBlocks,
+                        key = { idx, block -> "read_${block.id}_$idx" }
+                    ) { index, block ->
+                        val topRadius = if (index == 0) 10.dp else 0.dp
+                        val bottomRadius = if (index == allBlocks.lastIndex) 10.dp else 0.dp
                         Surface(
                             color = paperBg,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(
+                                topStart = topRadius,
+                                topEnd = topRadius,
+                                bottomStart = bottomRadius,
+                                bottomEnd = bottomRadius
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = metrics.readingMaxPageWidthDp)
-                                .shadow(3.dp, RoundedCornerShape(10.dp))
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 26.dp)
+                                    .padding(
+                                        start = 24.dp,
+                                        end = 24.dp,
+                                        top = if (index == 0) 24.dp else 0.dp,
+                                        bottom = if (index == allBlocks.lastIndex) 24.dp else 0.dp
+                                    )
                             ) {
                                 ReadOnlyBlocksList(
-                                    blocks = uiState.document.blocks,
+                                    blocks = listOf(block),
                                     textScale = uiState.readingTextScale,
                                     inkColor = inkColor,
                                     accentColor = accentColor,
                                     isNight = isNight,
-                                    listNumberMap = listNumberMap
+                                    listNumberMap = listNumberMap,
+                                    onTocEntryClick = jumpToTocEntryContinuous
                                 )
                             }
                         }
@@ -647,7 +692,8 @@ private fun ReadOnlyBlocksList(
     inkColor: Color,
     accentColor: Color,
     isNight: Boolean,
-    listNumberMap: Map<String, Int>
+    listNumberMap: Map<String, Int>,
+    onTocEntryClick: (TocEntry) -> Unit = {}
 ) {
     blocks.forEach { block ->
         when (block) {
@@ -693,6 +739,83 @@ private fun ReadOnlyBlocksList(
                 thickness = 1.dp,
                 color = inkColor.copy(alpha = 0.16f)
             )
+            is TableOfContentsBlock -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = block.title,
+                        color = accentColor,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = (15f * textScale).sp
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        color = accentColor.copy(alpha = 0.35f)
+                    )
+                    block.entries.forEach { entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { onTocEntryClick(entry) }
+                                .padding(
+                                    start = ((entry.level - 1).coerceIn(0, 4) * 14).dp,
+                                    top = 4.dp,
+                                    bottom = 4.dp
+                                ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = entry.title,
+                                color = inkColor,
+                                fontWeight = if (entry.level == 1) FontWeight.SemiBold else FontWeight.Normal,
+                                fontSize = (12.5f * textScale).sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (block.leaderStyle != TocLeaderStyle.NONE) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Canvas(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(10.dp)
+                                ) {
+                                    val effect = when (block.leaderStyle) {
+                                        TocLeaderStyle.DOTS -> PathEffect.dashPathEffect(floatArrayOf(2f, 5f), 0f)
+                                        TocLeaderStyle.DASHES -> PathEffect.dashPathEffect(floatArrayOf(7f, 4f), 0f)
+                                        TocLeaderStyle.NONE -> null
+                                    }
+                                    if (size.width > 8f) {
+                                        drawLine(
+                                            color = inkColor.copy(alpha = 0.35f),
+                                            start = Offset(0f, size.height * 0.72f),
+                                            end = Offset(size.width, size.height * 0.72f),
+                                            strokeWidth = 1.4f,
+                                            pathEffect = effect
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                            Text(
+                                text = "${entry.pageNumber}",
+                                color = if (entry.level == 1) accentColor else inkColor.copy(alpha = 0.78f),
+                                fontWeight = if (entry.level == 1) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = (12f * textScale).sp,
+                                modifier = Modifier.padding(start = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

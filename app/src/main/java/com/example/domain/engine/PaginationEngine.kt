@@ -10,6 +10,7 @@ import com.example.domain.model.PageBreakBlock
 import com.example.domain.model.PageOrientation
 import com.example.domain.model.ParagraphBlock
 import com.example.domain.model.TableBlock
+import com.example.domain.model.TableOfContentsBlock
 import com.example.domain.model.ViewLayoutMode
 import kotlin.math.ceil
 import kotlin.math.max
@@ -112,6 +113,7 @@ object PaginationEngine {
             }
             is DividerBlock -> 20f
             is ImageBlock -> if (block.wrapMode.isFloating) 0f else (block.heightDp + 22f)
+            is TableOfContentsBlock -> 54f + (block.entries.size.coerceAtLeast(1) * 24f) + 20f
             is PageBreakBlock -> 0f
         }
     }
