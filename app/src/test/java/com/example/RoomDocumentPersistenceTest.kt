@@ -256,6 +256,39 @@ class RoomDocumentPersistenceTest {
         assertEquals(13, restored.selection.endOffset)
     }
 
+    @Test
+    fun clearImageSelectionDeselectsActiveImageAndPreservesParagraphSelection() {
+        val vm = com.example.presentation.viewmodel.EditorViewModel(repository)
+        awaitCondition { !vm.uiState.value.isLoading }
+
+        val firstPara = vm.uiState.value.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .first()
+
+        // Calling clearImageSelection when a paragraph is selected must keep paragraph selection intact
+        vm.onParagraphSelectionChanged(firstPara.id, androidx.compose.ui.text.TextRange(0, 0))
+        vm.clearImageSelection()
+        assertEquals(firstPara.id, vm.uiState.value.selection.blockId)
+
+        // Insert & select an image, then tap outside -> clearImageSelection clears active image selection
+        vm.insertImage(
+            com.example.data.media.ImportedImageAsset(
+                localFilePath = "/tmp/test_image.png",
+                naturalWidthPx = 600,
+                naturalHeightPx = 400,
+                initialWidthDp = 220f,
+                initialHeightDp = 146f
+            )
+        )
+        val insertedImage = vm.uiState.value.document.blocks
+            .filterIsInstance<com.example.domain.model.ImageBlock>()
+            .first()
+        assertEquals(insertedImage.id, vm.uiState.value.selection.blockId)
+
+        vm.clearImageSelection()
+        assertNull(vm.uiState.value.selection.blockId)
+    }
+
     private fun awaitCondition(timeoutMs: Long = 3000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {

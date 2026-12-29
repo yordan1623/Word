@@ -11,6 +11,7 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
@@ -39,6 +40,7 @@ import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.data.media.DocumentImageStorage
 import com.example.domain.engine.ImageLayoutEngine
+import com.example.domain.engine.ParagraphLayoutEngine
 import com.example.domain.model.DividerBlock
 import com.example.domain.model.DocumentModel
 import com.example.domain.model.ImageBlock
@@ -215,7 +217,9 @@ object DocumentPdfExporter {
                     }
                     val item = buildParagraphItem(
                         paragraph = block,
-                        contentWidth = contentWidth,
+                        pageWidth = pageWidth.toFloat(),
+                        leftMargin = margins.left,
+                        rightMargin = margins.right,
                         listMarker = listMarker,
                         quoteAccentColor = quoteColorInt,
                         typefaces = typefaces
@@ -305,7 +309,9 @@ object DocumentPdfExporter {
                         if (wrapInsets.leftInsetDp > 0.5f || wrapInsets.rightInsetDp > 0.5f) {
                             val wrappedItem = buildParagraphItem(
                                 paragraph = sourcePair.first,
-                                contentWidth = contentWidth,
+                                pageWidth = pageWidth.toFloat(),
+                                leftMargin = margins.left,
+                                rightMargin = margins.right,
                                 listMarker = sourcePair.second,
                                 quoteAccentColor = quoteColorInt,
                                 typefaces = typefaces,
@@ -666,7 +672,9 @@ object DocumentPdfExporter {
 
     private fun buildParagraphItem(
         paragraph: ParagraphBlock,
-        contentWidth: Float,
+        pageWidth: Float,
+        leftMargin: Float,
+        rightMargin: Float,
         listMarker: String?,
         quoteAccentColor: Int,
         typefaces: Map<String, Typeface>,
@@ -685,15 +693,22 @@ object DocumentPdfExporter {
             }
         }
 
-        val totalLeftIndentPt = (paragraph.indentLevel * 18f) + paragraph.leftIndentDp + extraWrapLeftPt
-        val firstLinePt = paragraph.firstLineIndentDp
         val listExtraPt = if (listMarker != null) 16f else 0f
         val quoteExtraPt = if (paragraph.styleType == ParagraphStyleType.QUOTE) 10f else 0f
+        val prefixExtraPt = listExtraPt + quoteExtraPt
 
-        val boxStartPt = (if (firstLinePt < 0f) totalLeftIndentPt + firstLinePt else totalLeftIndentPt)
-            .coerceAtLeast(0f) + listExtraPt + quoteExtraPt
-        val boxEndPt = (paragraph.rightIndentDp + extraWrapRightPt).coerceAtLeast(0f)
-        val layoutWidth = (contentWidth - boxStartPt - boxEndPt).roundToInt().coerceAtLeast(80)
+        val layoutMetrics = ParagraphLayoutEngine.resolveLayout(
+            paragraph = paragraph,
+            pageWidth = pageWidth,
+            leftMargin = leftMargin,
+            rightMargin = rightMargin,
+            extraWrapLeft = extraWrapLeftPt,
+            extraWrapRight = extraWrapRightPt,
+            prefixWidth = prefixExtraPt
+        )
+
+        val boxStartPt = layoutMetrics.startOffset + prefixExtraPt
+        val layoutWidth = layoutMetrics.textWrapWidth.roundToInt().coerceAtLeast(80)
 
         val ssb = SpannableStringBuilder()
         if (paragraph.plainText.isEmpty()) {
@@ -749,11 +764,12 @@ object DocumentPdfExporter {
             }
         }
 
-        if (firstLinePt != 0f && ssb.isNotEmpty()) {
-            val firstMargin = if (firstLinePt > 0f) firstLinePt.roundToInt() else 0
-            val restMargin = if (firstLinePt < 0f) (-firstLinePt).roundToInt() else 0
+        if ((layoutMetrics.firstLineIndent > 0f || layoutMetrics.restLineIndent > 0f) && ssb.isNotEmpty()) {
             ssb.setSpan(
-                LeadingMarginSpan.Standard(firstMargin, restMargin),
+                LeadingMarginSpan.Standard(
+                    layoutMetrics.firstLineIndent.roundToInt(),
+                    layoutMetrics.restLineIndent.roundToInt()
+                ),
                 0,
                 ssb.length,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -766,12 +782,15 @@ object DocumentPdfExporter {
             TextAlignment.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
         }
 
-        val staticLayout = StaticLayout.Builder
+        val staticLayoutBuilder = StaticLayout.Builder
             .obtain(ssb, 0, ssb.length, basePaint, layoutWidth)
             .setAlignment(alignment)
             .setLineSpacing(0f, paragraph.lineSpacing.coerceIn(0.9f, 2.5f))
             .setIncludePad(false)
-            .build()
+        if (paragraph.alignment == TextAlignment.JUSTIFY && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            staticLayoutBuilder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+        }
+        val staticLayout = staticLayoutBuilder.build()
 
         return PdfDrawItem.ParagraphItem(
             layout = staticLayout,

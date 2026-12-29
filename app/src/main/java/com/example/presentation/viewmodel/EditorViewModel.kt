@@ -1,5 +1,6 @@
 package com.example.presentation.viewmodel
 
+import android.net.Uri
 import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -7,7 +8,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
+import com.example.data.autosave.AutosaveService
+import com.example.data.docx.DocxService
 import com.example.data.media.ImportedImageAsset
+import com.example.data.storage.ExportDocumentFormat
+import com.example.data.storage.FolderSaveResult
+import com.example.data.storage.StorageFolderService
 import com.example.domain.command.CommandSource
 import com.example.domain.command.EditorCommand
 import com.example.domain.command.EditorCommandDispatcher
@@ -76,11 +82,15 @@ class EditorViewModel(
     private val repository: DocumentRepository,
     initialDarkMode: Boolean = false,
     private val onPersistDarkMode: (Boolean) -> Unit = {},
-    private val savedStateHandle: SavedStateHandle = SavedStateHandle()
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+    private val docxService: DocxService? = null,
+    private val autosaveService: AutosaveService? = null,
+    private val storageFolderService: StorageFolderService? = null
 ) : ViewModel(), EditorCommandDispatcher {
 
     private val undoRedo = UndoRedoManager()
     private var autosaveJob: Job? = null
+    private var hasPendingTypingFormat: Boolean = false
     private val librarySearchFlow = MutableStateFlow("")
     private val activeDocumentIdFlow = MutableStateFlow<String?>(null)
 
@@ -92,6 +102,8 @@ class EditorViewModel(
         observeActiveRevisions()
         observeStateForConfigSurvival()
         loadInitialDocument()
+        refreshAndPurgeAutosaveDrafts()
+        refreshSavedFolderState()
     }
 
     private fun buildInitialUiState(initialDarkMode: Boolean): EditorUiState {
@@ -237,6 +249,15 @@ class EditorViewModel(
             .firstOrNull { it.id == resolvedSelection.blockId }
             ?: firstParagraph
 
+        val resolvedFormat = activeParagraph?.let {
+            FormattingEngine.extractFormatForSelection(
+                paragraph = it,
+                startOffset = resolvedSelection.startOffset,
+                endOffset = resolvedSelection.endOffset
+            )
+        } ?: TextStyleFormat()
+        hasPendingTypingFormat = false
+
         _uiState.update { state ->
             state.copy(
                 isLoading = false,
@@ -246,7 +267,7 @@ class EditorViewModel(
                 currentPageNumber = (restoredPageNumber ?: 1).coerceIn(1, pages.size.coerceAtLeast(1)),
                 saveStatus = SaveStatus.SAVED,
                 selection = resolvedSelection,
-                activeFormat = activeParagraph?.runs?.firstOrNull()?.format ?: TextStyleFormat(),
+                activeFormat = resolvedFormat,
                 activeParagraphStyle = activeParagraph?.styleType ?: ParagraphStyleType.NORMAL,
                 activeAlignment = activeParagraph?.alignment ?: TextAlignment.LEFT,
                 activeLineSpacing = activeParagraph?.lineSpacing ?: 1.15f,
@@ -611,7 +632,8 @@ class EditorViewModel(
     ) {
         val clampedStart = startOffset.coerceIn(0, paragraph.plainText.length)
         val clampedEnd = endOffset.coerceIn(0, paragraph.plainText.length)
-        val formatAtCursor = FormattingEngine.extractFormatAt(paragraph, clampedStart)
+        hasPendingTypingFormat = false
+        val formatAtSelection = FormattingEngine.extractFormatForSelection(paragraph, clampedStart, clampedEnd)
         _uiState.update { state ->
             state.copy(
                 selection = ActiveSelection(
@@ -620,7 +642,7 @@ class EditorViewModel(
                     startOffset = clampedStart,
                     endOffset = clampedEnd
                 ),
-                activeFormat = formatAtCursor,
+                activeFormat = formatAtSelection,
                 activeParagraphStyle = paragraph.styleType,
                 activeAlignment = paragraph.alignment,
                 activeLineSpacing = paragraph.lineSpacing,
@@ -802,6 +824,8 @@ class EditorViewModel(
         viewModelScope.launch {
             val currentId = _uiState.value.document.id
             repository.deleteDocument(id)
+            autosaveService?.deleteDraft(id)
+            refreshAutosaveDraftsInternal()
             if (id == currentId) {
                 val fallback = repository.ensureDefaultDocument()
                 applyLoadedDocument(fallback)
@@ -814,25 +838,38 @@ class EditorViewModel(
         autosaveJob?.cancel()
         viewModelScope.launch {
             _uiState.update { it.copy(saveStatus = SaveStatus.SAVING) }
-            repository.saveDocument(_uiState.value.document)
+            val currentDoc = _uiState.value.document
+            repository.saveDocument(currentDoc)
             _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) }
             postToast("Guardado localmente")
         }
     }
 
     /**
-     * Silently flushes any pending edits to local Room storage when the activity pauses
-     * or undergoes lifecycle transitions so no keystroke is ever lost on mobile devices.
+     * Silently flushes any pending edits to local Room storage AND updates the 24-hour
+     * private autosave recovery draft whenever the activity pauses/backgrounds.
      */
     fun flushPendingSave() {
         val state = _uiState.value
-        if (state.isLoading || state.saveStatus == SaveStatus.SAVED) return
+        if (state.isLoading) return
+        val hasUnsavedChanges = state.saveStatus != SaveStatus.SAVED
         autosaveJob?.cancel()
         val snapshot = state.document
         viewModelScope.launch {
-            repository.saveDocument(snapshot)
-            _uiState.update { current ->
-                if (current.document.id == snapshot.id) current.copy(saveStatus = SaveStatus.SAVED) else current
+            if (hasUnsavedChanges) {
+                repository.saveDocument(snapshot)
+                autosaveService?.saveDraft(snapshot)
+                refreshAutosaveDraftsInternal()
+                _uiState.update { current ->
+                    if (current.document.id == snapshot.id) current.copy(saveStatus = SaveStatus.SAVED) else current
+                }
+            } else if (state.currentScreen == AppScreen.EDITOR && autosaveService != null) {
+                // Keep existing draft timestamp fresh only if already tracked in recovery index
+                val tracked = _uiState.value.autosaveDrafts.any { it.id == snapshot.id }
+                if (tracked) {
+                    autosaveService.saveDraft(snapshot)
+                    refreshAutosaveDraftsInternal()
+                }
             }
         }
     }
@@ -840,10 +877,189 @@ class EditorViewModel(
     private fun scheduleAutosave() {
         autosaveJob?.cancel()
         autosaveJob = viewModelScope.launch {
-            delay(850L)
+            delay(1100L)
             _uiState.update { it.copy(saveStatus = SaveStatus.SAVING) }
-            repository.saveDocument(_uiState.value.document)
+            val snapshot = _uiState.value.document
+            repository.saveDocument(snapshot)
+            autosaveService?.saveDraft(snapshot)
+            refreshAutosaveDraftsInternal()
             _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) }
+        }
+    }
+
+    // --- 24h Autosave Recovery, .docx Import/Export & SAF Folder Storage ---
+
+    fun onAppResumed() {
+        refreshAndPurgeAutosaveDrafts()
+        refreshSavedFolderState()
+    }
+
+    fun refreshAndPurgeAutosaveDrafts() {
+        if (autosaveService == null) return
+        viewModelScope.launch {
+            refreshAutosaveDraftsInternal()
+        }
+    }
+
+    private suspend fun refreshAutosaveDraftsInternal() {
+        val service = autosaveService ?: return
+        val activeDrafts = service.listActiveDrafts()
+        _uiState.update { it.copy(autosaveDrafts = activeDrafts) }
+    }
+
+    fun recoverAutosaveDraft(draftId: String) {
+        val service = autosaveService ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyFileOperation = true) }
+            val recovered = service.loadDraftDocument(draftId)
+            refreshAutosaveDraftsInternal()
+            if (recovered == null) {
+                _uiState.update { it.copy(isBusyFileOperation = false) }
+                postToast("El borrador expiró o ya no está disponible")
+                return@launch
+            }
+            repository.saveDocument(recovered)
+            applyLoadedDocument(recovered)
+            _uiState.update {
+                it.copy(
+                    currentScreen = AppScreen.EDITOR,
+                    isBusyFileOperation = false
+                )
+            }
+            postToast("Borrador recuperado: ${recovered.title}")
+        }
+    }
+
+    fun dismissAutosaveDraft(draftId: String) {
+        val service = autosaveService ?: return
+        viewModelScope.launch {
+            service.deleteDraft(draftId)
+            refreshAutosaveDraftsInternal()
+            postToast("Borrador temporal descartado")
+        }
+    }
+
+    fun importDocxFromUri(uri: Uri) {
+        val service = docxService ?: run {
+            postToast("Servicio .docx no disponible")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyFileOperation = true) }
+            val result = service.importFromUri(uri)
+            val importedDoc = result.document
+            if (!result.isSuccess || importedDoc == null) {
+                _uiState.update { it.copy(isBusyFileOperation = false) }
+                postToast(result.errorMessage ?: "No se pudo importar el archivo .docx")
+                return@launch
+            }
+            repository.saveDocument(importedDoc)
+            applyLoadedDocument(importedDoc)
+            _uiState.update { state ->
+                state.copy(
+                    currentScreen = AppScreen.EDITOR,
+                    isBusyFileOperation = false,
+                    activeDialog = if (result.warnings.isNotEmpty()) {
+                        EditorDialog.ImportWarningNotice(
+                            documentTitle = importedDoc.title,
+                            warnings = result.warnings
+                        )
+                    } else {
+                        EditorDialog.None
+                    }
+                )
+            }
+            postToast(
+                if (result.warnings.isNotEmpty()) {
+                    "Importado con avisos: ${importedDoc.title}"
+                } else {
+                    "Documento importado: ${importedDoc.title}"
+                }
+            )
+        }
+    }
+
+    fun refreshSavedFolderState() {
+        val service = storageFolderService ?: return
+        val validFolder = service.getValidSavedFolder()
+        _uiState.update { it.copy(savedFolderInfo = validFolder) }
+    }
+
+    fun onFolderSelected(treeUri: Uri) {
+        val service = storageFolderService ?: return
+        val info = service.persistSelectedFolder(treeUri)
+        _uiState.update { it.copy(savedFolderInfo = info) }
+        if (info != null) {
+            postToast("Carpeta de destino: ${info.displayName}")
+        }
+    }
+
+    fun openSaveDocumentDialog() {
+        refreshSavedFolderState()
+        openDialog(EditorDialog.SaveDocumentAs)
+    }
+
+    fun saveDocumentToSelectedFolder(
+        fileNameInput: String,
+        format: ExportDocumentFormat,
+        onNeedFolderSelection: () -> Unit
+    ) {
+        val service = storageFolderService ?: run {
+            postToast("Selector de carpetas no disponible")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusyFileOperation = true, saveStatus = SaveStatus.SAVING) }
+            val currentDoc = _uiState.value.document
+            val result = service.saveDocumentToFolder(
+                fileNameInput = fileNameInput,
+                format = format,
+                document = currentDoc
+            )
+            when (result) {
+                is FolderSaveResult.Success -> {
+                    val updatedDoc = if (format == ExportDocumentFormat.DOCX) {
+                        currentDoc.copy(
+                            title = result.fileName,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    } else {
+                        currentDoc.copy(updatedAt = System.currentTimeMillis())
+                    }
+                    repository.saveDocument(updatedDoc)
+                    autosaveService?.markSavedAndRemoveDraft(updatedDoc.id)
+                    refreshAutosaveDraftsInternal()
+                    _uiState.update { state ->
+                        state.copy(
+                            document = updatedDoc,
+                            isBusyFileOperation = false,
+                            saveStatus = SaveStatus.SAVED,
+                            activeDialog = EditorDialog.None
+                        )
+                    }
+                    postToast("Guardado: ${result.fileName} en ${result.folderDisplayName}")
+                }
+                is FolderSaveResult.NeedsFolderSelection -> {
+                    _uiState.update { state ->
+                        state.copy(
+                            isBusyFileOperation = false,
+                            savedFolderInfo = null,
+                            saveStatus = SaveStatus.UNSAVED
+                        )
+                    }
+                    postToast(result.reason)
+                    onNeedFolderSelection()
+                }
+                is FolderSaveResult.Error -> {
+                    _uiState.update { state ->
+                        state.copy(
+                            isBusyFileOperation = false,
+                            saveStatus = SaveStatus.UNSAVED
+                        )
+                    }
+                    postToast(result.message)
+                }
+            }
         }
     }
 
@@ -852,13 +1068,17 @@ class EditorViewModel(
     fun undo() {
         val current = _uiState.value.document
         val restored = undoRedo.undo(current) ?: return
+        hasPendingTypingFormat = false
         applyMutatedDocument(restored)
+        syncToolbarStateFromDocument(restored)
     }
 
     fun redo() {
         val current = _uiState.value.document
         val restored = undoRedo.redo(current) ?: return
+        hasPendingTypingFormat = false
         applyMutatedDocument(restored)
+        syncToolbarStateFromDocument(restored)
     }
 
     // --- Paragraph Editing & Selection ---
@@ -872,6 +1092,7 @@ class EditorViewModel(
         // If Format Painter is armed, apply captured format immediately to this paragraph!
         val painter = state.formatPainterFormat
         if (painter != null) {
+            hasPendingTypingFormat = false
             mutateDocument { doc ->
                 doc.copy(blocks = doc.blocks.map { blk ->
                     if (blk is ParagraphBlock && blk.id == blockId) {
@@ -879,21 +1100,55 @@ class EditorViewModel(
                     } else blk
                 })
             }
-            _uiState.update { it.copy(formatPainterFormat = null) }
+            _uiState.update {
+                it.copy(
+                    selection = ActiveSelection(
+                        blockId = blockId,
+                        cellId = null,
+                        startOffset = selection.start,
+                        endOffset = selection.end
+                    ),
+                    activeFormat = painter,
+                    activeParagraphStyle = paragraph.styleType,
+                    activeAlignment = paragraph.alignment,
+                    activeLineSpacing = paragraph.lineSpacing,
+                    activeListType = paragraph.listType,
+                    formatPainterFormat = null
+                )
+            }
             postToast("Formato aplicado")
             return
         }
 
-        val formatAtCursor = FormattingEngine.extractFormatAt(paragraph, selection.start)
+        val clampedStart = selection.start.coerceIn(0, paragraph.plainText.length)
+        val clampedEnd = selection.end.coerceIn(0, paragraph.plainText.length)
+        val isSameCollapsedSpot = state.selection.blockId == blockId &&
+            state.selection.cellId == null &&
+            state.selection.startOffset == clampedStart &&
+            state.selection.endOffset == clampedEnd &&
+            clampedStart == clampedEnd
+
+        // Do not overwrite an explicit user toggle (B/I/U) at the exact same collapsed caret
+        // when Android IME composition or focus-regain fires a redundant selection callback.
+        if (isSameCollapsedSpot && hasPendingTypingFormat) {
+            return
+        }
+
+        hasPendingTypingFormat = false
+        val formatAtSelection = FormattingEngine.extractFormatForSelection(
+            paragraph = paragraph,
+            startOffset = clampedStart,
+            endOffset = clampedEnd
+        )
         _uiState.update {
             it.copy(
                 selection = ActiveSelection(
                     blockId = blockId,
                     cellId = null,
-                    startOffset = selection.start,
-                    endOffset = selection.end
+                    startOffset = clampedStart,
+                    endOffset = clampedEnd
                 ),
-                activeFormat = formatAtCursor,
+                activeFormat = formatAtSelection,
                 activeParagraphStyle = paragraph.styleType,
                 activeAlignment = paragraph.alignment,
                 activeLineSpacing = paragraph.lineSpacing,
@@ -903,22 +1158,60 @@ class EditorViewModel(
     }
 
     fun onParagraphTextChanged(blockId: String, newText: String, selection: TextRange) {
-        val activeFormat = _uiState.value.activeFormat
+        val stateBefore = _uiState.value
+        val activeFormat = stateBefore.activeFormat
+        val previousParagraph = stateBefore.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .firstOrNull { it.id == blockId }
+        val isDeletion = previousParagraph != null && newText.length < previousParagraph.plainText.length
+
         mutateDocument { doc ->
             doc.copy(blocks = doc.blocks.map { blk ->
                 if (blk is ParagraphBlock && blk.id == blockId) {
-                    FormattingEngine.updateParagraphText(blk, newText, activeFormat)
+                    val updated = FormattingEngine.updateParagraphText(blk, newText, activeFormat)
+                    if (newText.isEmpty()) {
+                        updated.copy(runs = listOf(TextRun("", activeFormat)))
+                    } else {
+                        updated
+                    }
                 } else blk
             })
         }
+
+        hasPendingTypingFormat = false
+        val updatedParagraph = _uiState.value.document.blocks
+            .filterIsInstance<ParagraphBlock>()
+            .firstOrNull { it.id == blockId }
+
+        val clampedStart = selection.start.coerceIn(0, newText.length)
+        val clampedEnd = selection.end.coerceIn(0, newText.length)
+
+        // When deleting (e.g. Backspace across a bold/normal boundary), immediately resync B/I/U
+        // to the run now under the caret; when typing, keep the active typing format synced.
+        val resolvedFormat = when {
+            updatedParagraph == null -> activeFormat
+            newText.isEmpty() -> activeFormat
+            isDeletion || clampedStart != clampedEnd -> FormattingEngine.extractFormatForSelection(
+                paragraph = updatedParagraph,
+                startOffset = clampedStart,
+                endOffset = clampedEnd
+            )
+            else -> activeFormat
+        }
+
         _uiState.update {
             it.copy(
                 selection = ActiveSelection(
                     blockId = blockId,
                     cellId = null,
-                    startOffset = selection.start,
-                    endOffset = selection.end
-                )
+                    startOffset = clampedStart,
+                    endOffset = clampedEnd
+                ),
+                activeFormat = resolvedFormat,
+                activeParagraphStyle = updatedParagraph?.styleType ?: it.activeParagraphStyle,
+                activeAlignment = updatedParagraph?.alignment ?: it.activeAlignment,
+                activeLineSpacing = updatedParagraph?.lineSpacing ?: it.activeLineSpacing,
+                activeListType = updatedParagraph?.listType ?: it.activeListType
             )
         }
     }
@@ -942,6 +1235,7 @@ class EditorViewModel(
             return
         }
 
+        hasPendingTypingFormat = false
         val (first, second) = FormattingEngine.splitParagraph(paragraph, offset)
         mutateDocument { doc ->
             val mutable = doc.blocks.toMutableList()
@@ -966,8 +1260,9 @@ class EditorViewModel(
         if (idx <= 0) return
         val current = blocks[idx] as? ParagraphBlock ?: return
         val previous = blocks[idx - 1] as? ParagraphBlock ?: return
+        hasPendingTypingFormat = false
         val (merged, joinOffset) = FormattingEngine.mergeParagraphs(previous, current)
-        val formatAtJoin = FormattingEngine.extractFormatAt(merged, joinOffset)
+        val formatAtJoin = FormattingEngine.extractFormatForSelection(merged, joinOffset, joinOffset)
         mutateDocument { doc ->
             val mutable = doc.blocks.toMutableList()
             mutable[idx - 1] = merged
@@ -988,25 +1283,36 @@ class EditorViewModel(
     }
 
     fun appendEmptyParagraphIfNeeded() {
+        hasPendingTypingFormat = false
         val blocks = _uiState.value.document.blocks
         val last = blocks.lastOrNull()
         if (last is ParagraphBlock && last.plainText.isEmpty()) {
+            val baseFormat = last.runs.firstOrNull()?.format ?: TextStyleFormat()
             _uiState.update {
                 it.copy(
                     selection = ActiveSelection(blockId = last.id, startOffset = 0, endOffset = 0),
+                    activeFormat = baseFormat,
+                    activeParagraphStyle = last.styleType,
+                    activeAlignment = last.alignment,
+                    activeLineSpacing = last.lineSpacing,
+                    activeListType = last.listType,
                     selectionCommandEpoch = it.selectionCommandEpoch + 1
                 )
             }
             return
         }
+        val normalFormat = FormattingEngine.stylePresetFormat(ParagraphStyleType.NORMAL)
         val newParagraph = ParagraphBlock(
-            runs = listOf(TextRun("", FormattingEngine.stylePresetFormat(ParagraphStyleType.NORMAL)))
+            runs = listOf(TextRun("", normalFormat))
         )
         mutateDocument { doc -> doc.copy(blocks = doc.blocks + newParagraph) }
         _uiState.update {
             it.copy(
                 selection = ActiveSelection(blockId = newParagraph.id, startOffset = 0, endOffset = 0),
+                activeFormat = normalFormat,
                 activeParagraphStyle = ParagraphStyleType.NORMAL,
+                activeAlignment = newParagraph.alignment,
+                activeLineSpacing = newParagraph.lineSpacing,
                 activeListType = ListStyleType.NONE,
                 selectionCommandEpoch = it.selectionCommandEpoch + 1
             )
@@ -1229,6 +1535,20 @@ class EditorViewModel(
             it.copy(
                 selection = ActiveSelection(blockId = blockId),
                 activeAlignment = image.alignment,
+                isContextMenuVisible = false
+            )
+        }
+    }
+
+    fun clearImageSelection() {
+        val state = _uiState.value
+        val isImageSelected = state.document.blocks
+            .filterIsInstance<ImageBlock>()
+            .any { it.id == state.selection.blockId }
+        if (!isImageSelected) return
+        _uiState.update {
+            it.copy(
+                selection = ActiveSelection(blockId = null),
                 isContextMenuVisible = false
             )
         }
@@ -1542,6 +1862,7 @@ class EditorViewModel(
     // --- Table Operations ---
 
     fun selectTableCell(blockId: String, cellId: String) {
+        hasPendingTypingFormat = false
         val table = _uiState.value.document.blocks
             .filterIsInstance<TableBlock>()
             .firstOrNull { it.id == blockId }
@@ -1555,19 +1876,33 @@ class EditorViewModel(
                 ),
                 activeAlignment = cell?.alignment ?: state.activeAlignment,
                 activeFormat = state.activeFormat.copy(
-                    isBold = cell?.isBold ?: state.activeFormat.isBold,
-                    isItalic = cell?.isItalic ?: state.activeFormat.isItalic
+                    isBold = cell?.isBold ?: false,
+                    isItalic = cell?.isItalic ?: false,
+                    isUnderline = false,
+                    isStrikethrough = false,
+                    script = TextScript.NONE,
+                    highlightColorArgb = null,
+                    fontSizePt = cell?.fontSizePt ?: state.activeFormat.fontSizePt,
+                    textColorArgb = cell?.textColorArgb ?: state.activeFormat.textColorArgb
                 )
             )
         }
     }
 
     fun selectTableCellRange(blockId: String, anchorCellId: String, endCellId: String) {
+        hasPendingTypingFormat = false
         val table = _uiState.value.document.blocks
             .filterIsInstance<TableBlock>()
             .firstOrNull { it.id == blockId }
         val anchorCell = table?.rows?.flatMap { it.cells }?.firstOrNull { it.id == anchorCellId }
         val effectiveEnd = if (endCellId == anchorCellId) null else endCellId
+        val rangeCells = if (table != null) {
+            val range = TableEngine.resolveRange(table, anchorCellId, effectiveEnd)
+            val ids = range?.let { TableEngine.collectAnchorCellIdsInRange(table, it) }.orEmpty().toSet()
+            table.rows.flatMap { it.cells }.filter { it.id in ids }
+        } else emptyList()
+        val allBold = rangeCells.isNotEmpty() && rangeCells.all { it.isBold }
+        val allItalic = rangeCells.isNotEmpty() && rangeCells.all { it.isItalic }
         _uiState.update { state ->
             state.copy(
                 selection = ActiveSelection(
@@ -1577,8 +1912,14 @@ class EditorViewModel(
                 ),
                 activeAlignment = anchorCell?.alignment ?: state.activeAlignment,
                 activeFormat = state.activeFormat.copy(
-                    isBold = anchorCell?.isBold ?: state.activeFormat.isBold,
-                    isItalic = anchorCell?.isItalic ?: state.activeFormat.isItalic
+                    isBold = if (rangeCells.isNotEmpty()) allBold else (anchorCell?.isBold ?: false),
+                    isItalic = if (rangeCells.isNotEmpty()) allItalic else (anchorCell?.isItalic ?: false),
+                    isUnderline = false,
+                    isStrikethrough = false,
+                    script = TextScript.NONE,
+                    highlightColorArgb = null,
+                    fontSizePt = anchorCell?.fontSizePt ?: state.activeFormat.fontSizePt,
+                    textColorArgb = anchorCell?.textColorArgb ?: state.activeFormat.textColorArgb
                 )
             )
         }
@@ -2149,6 +2490,58 @@ class EditorViewModel(
 
     // --- Internal Helpers ---
 
+    private fun syncToolbarStateFromDocument(doc: DocumentModel) {
+        val sel = _uiState.value.selection
+        val targetBlock = doc.blocks.firstOrNull { it.id == sel.blockId }
+            ?: doc.blocks.filterIsInstance<ParagraphBlock>().firstOrNull()
+            ?: return
+
+        when (targetBlock) {
+            is ParagraphBlock -> {
+                val maxLen = targetBlock.plainText.length
+                val clampedStart = sel.startOffset.coerceIn(0, maxLen)
+                val clampedEnd = sel.endOffset.coerceIn(0, maxLen)
+                val format = FormattingEngine.extractFormatForSelection(targetBlock, clampedStart, clampedEnd)
+                _uiState.update { state ->
+                    state.copy(
+                        selection = ActiveSelection(
+                            blockId = targetBlock.id,
+                            cellId = null,
+                            startOffset = clampedStart,
+                            endOffset = clampedEnd
+                        ),
+                        activeFormat = format,
+                        activeParagraphStyle = targetBlock.styleType,
+                        activeAlignment = targetBlock.alignment,
+                        activeLineSpacing = targetBlock.lineSpacing,
+                        activeListType = targetBlock.listType
+                    )
+                }
+            }
+            is TableBlock -> {
+                val cell = sel.cellId?.let { id ->
+                    targetBlock.rows.flatMap { it.cells }.firstOrNull { it.id == id }
+                } ?: return
+                _uiState.update { state ->
+                    state.copy(
+                        activeAlignment = cell.alignment,
+                        activeFormat = state.activeFormat.copy(
+                            isBold = cell.isBold,
+                            isItalic = cell.isItalic,
+                            isUnderline = false,
+                            isStrikethrough = false,
+                            script = TextScript.NONE,
+                            highlightColorArgb = null,
+                            fontSizePt = cell.fontSizePt,
+                            textColorArgb = cell.textColorArgb
+                        )
+                    )
+                }
+            }
+            else -> Unit
+        }
+    }
+
     private fun updateInlineFormat(transform: (TextStyleFormat) -> TextStyleFormat) {
         val state = _uiState.value
         val updatedActive = transform(state.activeFormat)
@@ -2156,6 +2549,7 @@ class EditorViewModel(
 
         // If a table cell or multi-cell range is selected, apply bold/italic/color/size across the entire selection
         if (sel.blockId != null && sel.cellId != null && sel.cellId != "caption") {
+            hasPendingTypingFormat = false
             mutateTableBlock(sel.blockId) { table ->
                 val range = TableEngine.resolveRange(table, sel.cellId, sel.rangeEndCellId)
                 if (range != null) {
@@ -2174,16 +2568,62 @@ class EditorViewModel(
         }
 
         val targetId = resolveActiveParagraphId()
-        if (targetId != null) {
-            mutateDocument { doc ->
-                doc.copy(blocks = doc.blocks.map { blk ->
-                    if (blk is ParagraphBlock && blk.id == targetId) {
-                        FormattingEngine.applyInlineFormat(blk, sel.startOffset, sel.endOffset, transform)
-                    } else blk
-                })
-            }
+        val targetParagraph = targetId?.let { id ->
+            state.document.blocks.filterIsInstance<ParagraphBlock>().firstOrNull { it.id == id }
         }
-        _uiState.update { it.copy(activeFormat = updatedActive) }
+
+        if (targetId != null && targetParagraph != null) {
+            val hasRangeSelection = sel.blockId == targetId && sel.startOffset != sel.endOffset
+            if (hasRangeSelection) {
+                hasPendingTypingFormat = false
+                mutateDocument { doc ->
+                    doc.copy(blocks = doc.blocks.map { blk ->
+                        if (blk is ParagraphBlock && blk.id == targetId) {
+                            FormattingEngine.applyInlineFormat(blk, sel.startOffset, sel.endOffset, transform)
+                        } else blk
+                    })
+                }
+                val refreshedParagraph = _uiState.value.document.blocks
+                    .filterIsInstance<ParagraphBlock>()
+                    .firstOrNull { it.id == targetId }
+                val syncedFormat = refreshedParagraph?.let {
+                    FormattingEngine.extractFormatForSelection(it, sel.startOffset, sel.endOffset)
+                } ?: updatedActive
+                _uiState.update { it.copy(activeFormat = syncedFormat) }
+            } else {
+                // Collapsed cursor: immediately arm/disarm active typing format without corrupting existing text.
+                // If paragraph is empty, stamp the empty base run so placeholder & caret match immediately.
+                hasPendingTypingFormat = true
+                if (targetParagraph.plainText.isEmpty()) {
+                    mutateDocument(recordHistory = false) { doc ->
+                        doc.copy(blocks = doc.blocks.map { blk ->
+                            if (blk is ParagraphBlock && blk.id == targetId) {
+                                blk.copy(runs = listOf(TextRun("", updatedActive)))
+                            } else blk
+                        })
+                    }
+                }
+                _uiState.update { current ->
+                    val nextSel = if (current.selection.blockId == targetId && current.selection.cellId == null) {
+                        current.selection
+                    } else {
+                        ActiveSelection(
+                            blockId = targetId,
+                            cellId = null,
+                            startOffset = targetParagraph.plainText.length,
+                            endOffset = targetParagraph.plainText.length
+                        )
+                    }
+                    current.copy(
+                        selection = nextSel,
+                        activeFormat = updatedActive
+                    )
+                }
+            }
+        } else {
+            hasPendingTypingFormat = true
+            _uiState.update { it.copy(activeFormat = updatedActive) }
+        }
     }
 
     private fun mutateTableCell(blockId: String, cellId: String, transform: (TableCellModel) -> TableCellModel) {
@@ -2268,7 +2708,10 @@ class EditorViewModel(
     class Factory(
         private val repository: DocumentRepository,
         private val initialDarkMode: Boolean = false,
-        private val onPersistDarkMode: (Boolean) -> Unit = {}
+        private val onPersistDarkMode: (Boolean) -> Unit = {},
+        private val docxService: DocxService? = null,
+        private val autosaveService: AutosaveService? = null,
+        private val storageFolderService: StorageFolderService? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
@@ -2276,7 +2719,10 @@ class EditorViewModel(
                 repository = repository,
                 initialDarkMode = initialDarkMode,
                 onPersistDarkMode = onPersistDarkMode,
-                savedStateHandle = extras.createSavedStateHandle()
+                savedStateHandle = extras.createSavedStateHandle(),
+                docxService = docxService,
+                autosaveService = autosaveService,
+                storageFolderService = storageFolderService
             ) as T
         }
 
@@ -2285,7 +2731,10 @@ class EditorViewModel(
             return EditorViewModel(
                 repository = repository,
                 initialDarkMode = initialDarkMode,
-                onPersistDarkMode = onPersistDarkMode
+                onPersistDarkMode = onPersistDarkMode,
+                docxService = docxService,
+                autosaveService = autosaveService,
+                storageFolderService = storageFolderService
             ) as T
         }
     }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +67,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -94,6 +96,7 @@ import kotlin.math.roundToInt
  */
 data class ImageEditorCallbacks(
     val onSelectImage: (blockId: String) -> Unit,
+    val onDeselectImage: () -> Unit,
     val onCommitGeometry: (blockId: String, widthDp: Float, heightDp: Float, offsetXFraction: Float, offsetYDp: Float) -> Unit,
     val onChangeWrapMode: (blockId: String, wrapMode: ImageWrapMode) -> Unit,
     val onToggleAspectLock: (blockId: String) -> Unit,
@@ -208,6 +211,17 @@ fun InteractiveImageFrame(
                 width = visualWidth + IMAGE_HANDLE_PAD_DP * 2,
                 height = visualHeight + IMAGE_HANDLE_PAD_DP * 2
             )
+            .then(
+                if (isSelected) {
+                    Modifier.pointerInput(image.id) {
+                        detectTapGestures(
+                            onTap = { /* Keep selected when tapping inside the handle frame */ }
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .testTag("image_block_${image.id}"),
         contentAlignment = Alignment.Center
     ) {
@@ -229,17 +243,21 @@ fun InteractiveImageFrame(
                 .pointerInput(image.id, image.wrapMode) {
                     val touchSlop = viewConfiguration.touchSlop
                     awaitEachGesture {
-                        val firstDown = awaitFirstDown(requireUnconsumed = false)
+                        awaitFirstDown(requireUnconsumed = false)
                         var currentWorking = latestImage
                         var movedPx = 0f
                         var didTransform = false
                         var wasMultiTouch = false
                         var isFloatingDrag = false
+                        var upChanges: List<PointerInputChange> = emptyList()
 
                         while (true) {
                             val event = awaitPointerEvent()
                             val activeChanges = event.changes.filter { it.pressed }
-                            if (activeChanges.isEmpty()) break
+                            if (activeChanges.isEmpty()) {
+                                upChanges = event.changes
+                                break
+                            }
 
                             if (activeChanges.size >= 2) {
                                 // Two-finger pinch-to-scale (plus optional pan if floating)
@@ -325,7 +343,7 @@ fun InteractiveImageFrame(
                                 currentWorking.offsetYDp
                             )
                         } else if (!wasMultiTouch && movedPx < touchSlop * 1.4f) {
-                            firstDown.consume()
+                            upChanges.forEach { it.consume() }
                             latestOnSelect()
                         }
                     }
@@ -503,6 +521,9 @@ fun ImagePropertiesPanel(
             modifier = Modifier
                 .padding(horizontal = 10.dp, vertical = 6.dp)
                 .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { /* Absorb taps inside floating toolbar */ })
+                }
                 .testTag("image_properties_panel")
         ) {
             Column(

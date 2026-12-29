@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -57,9 +58,11 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -75,6 +78,7 @@ import com.example.domain.command.CommandSource
 import com.example.domain.command.EditorCommand
 import com.example.domain.command.EditorCommandDispatcher
 import com.example.domain.engine.ImageLayoutEngine
+import com.example.domain.engine.ParagraphLayoutEngine
 import com.example.domain.model.DividerBlock
 import com.example.domain.model.DocumentBlock
 import com.example.domain.model.DocumentPage
@@ -216,10 +220,33 @@ fun DocumentCanvas(
     } else null
 
     val palette = LocalWordPalette.current
+    val focusManager = LocalFocusManager.current
+    val hasSelectedImage = remember(uiState.document.blocks, uiState.selection.blockId) {
+        uiState.document.blocks
+            .filterIsInstance<ImageBlock>()
+            .any { it.id == uiState.selection.blockId }
+    }
+
+    // Release text field focus whenever an image is selected so tapping back on any paragraph restores editing cleanly
+    LaunchedEffect(hasSelectedImage) {
+        if (hasSelectedImage) {
+            focusManager.clearFocus()
+        }
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(palette.workspaceCanvas)
+            .pointerInput(hasSelectedImage) {
+                if (!hasSelectedImage) return@pointerInput
+                detectTapGestures(
+                    onTap = {
+                        callbacks.imageCallbacks.onDeselectImage()
+                    }
+                )
+            }
+            .testTag("document_canvas_gesture_detector")
     ) {
         val canvasMetrics = ResponsiveLayoutMetrics.compute(maxWidth.value, maxHeight.value)
         val showRulersNow = setup.showRulers && !forceHideRulers
@@ -471,6 +498,7 @@ fun DocumentCanvas(
                                     },
                                     zoomScale = zoomScale,
                                     activeSelection = uiState.selection,
+                                    hasSelectedImage = hasSelectedImage,
                                     selectionCommandEpoch = uiState.selectionCommandEpoch,
                                     liveIndentOverride = liveIndentOverride,
                                     searchMatches = uiState.searchMatches,
@@ -553,6 +581,7 @@ private fun DocumentPageSheet(
     themeAccentColor: Color,
     zoomScale: Float,
     activeSelection: ActiveSelection,
+    hasSelectedImage: Boolean,
     selectionCommandEpoch: Long,
     liveIndentOverride: LiveParagraphIndentPreview?,
     searchMatches: List<SearchMatch>,
@@ -562,9 +591,14 @@ private fun DocumentPageSheet(
 ) {
     val density = LocalDensity.current
     val safeZoom = zoomScale.coerceAtLeast(0.4f)
-    val printableWidthUnscaledDp = (
-        (pageWidthDp.value - leftMarginDp.value - rightMarginDp.value) / safeZoom
-        ).coerceAtLeast(120f)
+    val pageWidthUnscaledDp = (pageWidthDp.value / safeZoom).coerceAtLeast(220f)
+    val leftMarginUnscaledDp = (leftMarginDp.value / safeZoom).coerceAtLeast(0f)
+    val rightMarginUnscaledDp = (rightMarginDp.value / safeZoom).coerceAtLeast(0f)
+    val printableWidthUnscaledDp = ParagraphLayoutEngine.calculateAvailableWidth(
+        pageWidth = pageWidthUnscaledDp,
+        leftMargin = leftMarginUnscaledDp,
+        rightMargin = rightMarginUnscaledDp
+    )
     val printableHeightUnscaledDp = (
         (minPageHeightDp.value - topMarginDp.value - bottomMarginDp.value) / safeZoom
         ).coerceAtLeast(220f)
@@ -639,19 +673,42 @@ private fun DocumentPageSheet(
                             } else {
                                 block
                             }
-                            val estHeightDp = estimateCanvasParagraphHeightDp(effectiveParagraph, printableWidthUnscaledDp)
+                            val preliminaryMetrics = ParagraphLayoutEngine.resolveLayout(
+                                paragraph = effectiveParagraph,
+                                pageWidth = pageWidthUnscaledDp,
+                                leftMargin = leftMarginUnscaledDp,
+                                rightMargin = rightMarginUnscaledDp
+                            )
+                            val preliminaryHeightDp = ParagraphLayoutEngine.estimateParagraphHeightDp(
+                                paragraph = effectiveParagraph,
+                                metrics = preliminaryMetrics
+                            )
                             val wrapInsets = ImageLayoutEngine.computeParagraphWrapInsets(
                                 paragraphTopDp = runningYDp,
-                                paragraphBottomDp = runningYDp + estHeightDp,
+                                paragraphBottomDp = runningYDp + preliminaryHeightDp,
                                 floatingImages = wrappingImages,
                                 printableWidthDp = printableWidthUnscaledDp
                             )
-                            runningYDp += estHeightDp
+                            val finalMetrics = ParagraphLayoutEngine.resolveLayout(
+                                paragraph = effectiveParagraph,
+                                pageWidth = pageWidthUnscaledDp,
+                                leftMargin = leftMarginUnscaledDp,
+                                rightMargin = rightMarginUnscaledDp,
+                                extraWrapLeft = wrapInsets.leftInsetDp,
+                                extraWrapRight = wrapInsets.rightInsetDp
+                            )
+                            runningYDp += ParagraphLayoutEngine.estimateParagraphHeightDp(
+                                paragraph = effectiveParagraph,
+                                metrics = finalMetrics
+                            )
 
                             val isBlockSelected = activeSelection.blockId == block.id && activeSelection.cellId == null
                             ParagraphBlockEditor(
                                 paragraph = effectiveParagraph,
                                 zoomScale = zoomScale,
+                                pageWidthUnscaledDp = pageWidthUnscaledDp,
+                                leftMarginUnscaledDp = leftMarginUnscaledDp,
+                                rightMarginUnscaledDp = rightMarginUnscaledDp,
                                 quoteAccentColor = themeAccentColor,
                                 listIndex = listNumberMap[block.id],
                                 searchMatches = blockMatches,
@@ -753,7 +810,7 @@ private fun DocumentPageSheet(
                     }
                 }
 
-                // Interactive bottom whitespace tap target to append a fresh paragraph cleanly
+                // Interactive bottom whitespace tap target: deselects active image first, or appends a fresh paragraph
                 Spacer(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -761,7 +818,13 @@ private fun DocumentPageSheet(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClick = callbacks.onAppendEmptyParagraph
+                            onClick = {
+                                if (hasSelectedImage) {
+                                    callbacks.imageCallbacks.onDeselectImage()
+                                } else {
+                                    callbacks.onAppendEmptyParagraph()
+                                }
+                            }
                         )
                 )
 
@@ -851,21 +914,13 @@ private fun DocumentPageSheet(
     }
 }
 
-private fun estimateCanvasParagraphHeightDp(paragraph: ParagraphBlock, printableWidthDp: Float): Float {
-    val maxFont = paragraph.runs.maxOfOrNull { it.format.fontSizePt } ?: 12f
-    val charWidthDp = (maxFont * 0.56f).coerceAtLeast(4.5f)
-    val effectiveW = (printableWidthDp - paragraph.leftIndentDp - paragraph.rightIndentDp - (paragraph.indentLevel * 18f))
-        .coerceAtLeast(80f)
-    val charsPerLine = (effectiveW / charWidthDp).toInt().coerceAtLeast(16)
-    val textLen = paragraph.plainText.length.coerceAtLeast(1)
-    val lines = ceil(textLen.toDouble() / charsPerLine.toDouble()).toInt().coerceAtLeast(1)
-    return lines * (maxFont * 1.38f * paragraph.lineSpacing) + paragraph.spaceBeforeDp + paragraph.spaceAfterDp
-}
-
 @Composable
 private fun ParagraphBlockEditor(
     paragraph: ParagraphBlock,
     zoomScale: Float,
+    pageWidthUnscaledDp: Float,
+    leftMarginUnscaledDp: Float,
+    rightMarginUnscaledDp: Float,
     quoteAccentColor: Color,
     listIndex: Int?,
     searchMatches: List<SearchMatch>,
@@ -938,12 +993,17 @@ private fun ParagraphBlockEditor(
         }
     }
 
-    // Real-time cursor tracking & smooth auto-scroll whenever active caret/layout updates
+    // Real-time cursor tracking & smooth auto-scroll whenever active caret, alignment, or layout updates
     LaunchedEffect(
         isSelectedBlock,
         isFocused,
         textFieldValue.text,
         textFieldValue.selection,
+        paragraph.alignment,
+        paragraph.leftIndentDp,
+        paragraph.rightIndentDp,
+        paragraph.firstLineIndentDp,
+        paragraph.indentLevel,
         textLayoutResult,
         textFieldCoords,
         pendingScrollCause
@@ -969,21 +1029,30 @@ private fun ParagraphBlockEditor(
     val primaryRunFormat = paragraph.runs.firstOrNull()?.format
     val baseFontPt = (primaryRunFormat?.fontSizePt ?: 12f) * zoomScale
     val baseLineHeight = (baseFontPt * 1.32f * paragraph.lineSpacing).sp
+    val resolvedFontFamily = DocumentFonts.resolve(primaryRunFormat?.fontFamily ?: DocumentFonts.CALIBRI)
 
-    val totalLeftIndentDp = (paragraph.indentLevel * 18f) + paragraph.leftIndentDp + extraWrapLeftDp
-    val firstLineDp = paragraph.firstLineIndentDp
-    val rowStartDp = if (firstLineDp < 0f) {
-        (totalLeftIndentDp + firstLineDp).coerceAtLeast(0f) * zoomScale
-    } else {
-        totalLeftIndentDp.coerceAtLeast(0f) * zoomScale
-    }
-    val rowEndDp = (paragraph.rightIndentDp + extraWrapRightDp).coerceAtLeast(0f) * zoomScale
+    // Unified available-width and per-alignment geometry calculation (shared with measurement & PDF export)
+    val layoutMetrics = ParagraphLayoutEngine.resolveLayout(
+        paragraph = paragraph,
+        pageWidth = pageWidthUnscaledDp,
+        leftMargin = leftMarginUnscaledDp,
+        rightMargin = rightMarginUnscaledDp,
+        extraWrapLeft = extraWrapLeftDp,
+        extraWrapRight = extraWrapRightDp
+    )
+    val rowStartDp = layoutMetrics.startOffset * zoomScale
+    val rowEndDp = layoutMetrics.endPadding * zoomScale
+    val resolvedTextAlign = paragraph.alignment.toComposeTextAlign()
+    val placeholderTextAlign = paragraph.alignment.toComposePlaceholderTextAlign()
 
     val textIndent = with(density) {
-        if (firstLineDp >= 0f) {
-            TextIndent(firstLine = (firstLineDp * zoomScale).dp.toSp(), restLine = 0.sp)
+        if (layoutMetrics.firstLineIndent > 0f || layoutMetrics.restLineIndent > 0f) {
+            TextIndent(
+                firstLine = (layoutMetrics.firstLineIndent * zoomScale).dp.toSp(),
+                restLine = (layoutMetrics.restLineIndent * zoomScale).dp.toSp()
+            )
         } else {
-            TextIndent(firstLine = 0.sp, restLine = (-firstLineDp * zoomScale).dp.toSp())
+            TextIndent.None
         }
     }
 
@@ -1055,25 +1124,26 @@ private fun ParagraphBlockEditor(
                         newSelection = incoming.selection
                     )
                     val textChanged = incoming.text != textFieldValue.text
+                    val selectionChanged = incoming.selection != textFieldValue.selection
                     pendingScrollCause = cause
                     textFieldValue = incoming
                     if (textChanged) {
                         onTextChange(incoming.text, incoming.selection)
-                    } else {
+                    } else if (selectionChanged || !isSelectedBlock) {
                         onSelectionChange(incoming.selection)
                     }
                 }
             },
             visualTransformation = visualTransformation,
             textStyle = TextStyle(
-                fontFamily = DocumentFonts.resolve(primaryRunFormat?.fontFamily ?: DocumentFonts.CALIBRI),
+                fontFamily = resolvedFontFamily,
                 fontSize = baseFontPt.sp,
                 lineHeight = baseLineHeight,
                 color = adaptInkColorForNightCanvas(
                     primaryRunFormat?.textColorArgb ?: 0xFF1A1C20L,
                     palette.isDark
                 ),
-                textAlign = paragraph.alignment.toComposeTextAlign(),
+                textAlign = resolvedTextAlign,
                 textIndent = textIndent
             ),
             onTextLayout = { layout ->
@@ -1110,9 +1180,15 @@ private fun ParagraphBlockEditor(
                             } else {
                                 "Escribe aquí..."
                             },
-                            color = if (palette.isDark) Color(0xFF6B778C) else Color(0xFFB0B7C3),
-                            fontSize = baseFontPt.sp,
-                            lineHeight = baseLineHeight
+                            style = TextStyle(
+                                fontFamily = resolvedFontFamily,
+                                fontSize = baseFontPt.sp,
+                                lineHeight = baseLineHeight,
+                                color = if (palette.isDark) Color(0xFF6B778C) else Color(0xFFB0B7C3),
+                                textAlign = placeholderTextAlign,
+                                textIndent = textIndent
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                     innerTextField()
@@ -1151,8 +1227,9 @@ private fun ParagraphBlockEditor(
                     }
                 )
                 .onFocusChanged { focusState ->
+                    val gainedFocus = focusState.isFocused && !isFocused
                     isFocused = focusState.isFocused
-                    if (focusState.isFocused) {
+                    if (gainedFocus && !isSelectedBlock) {
                         pendingScrollCause = CursorChangeCause.NAVIGATION
                         onSelectionChange(textFieldValue.selection)
                     }

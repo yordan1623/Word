@@ -1,5 +1,7 @@
 package com.example.presentation.state
 
+import com.example.data.autosave.AutosaveDraftEntry
+import com.example.data.storage.SavedFolderInfo
 import com.example.domain.model.DocumentModel
 import com.example.domain.model.DocumentPage
 import com.example.domain.model.DocumentRevisionSummary
@@ -71,6 +73,11 @@ sealed interface EditorDialog {
     data object PdfExportPreview : EditorDialog
     data object ShortcutsGuide : EditorDialog
     data object TemplateSelector : EditorDialog
+    data object SaveDocumentAs : EditorDialog
+    data class ImportWarningNotice(
+        val documentTitle: String,
+        val warnings: List<String>
+    ) : EditorDialog
 }
 
 enum class TabletSidePanelTab(val labelEs: String) {
@@ -80,11 +87,14 @@ enum class TabletSidePanelTab(val labelEs: String) {
 
 data class EditorUiState(
     val isLoading: Boolean = true,
+    val isBusyFileOperation: Boolean = false,
     val currentScreen: AppScreen = AppScreen.START_HOME,
     val document: DocumentModel = DocumentModel(),
     val pages: List<DocumentPage> = emptyList(),
     val stats: DocumentStats = DocumentStats(0, 0, 0, 0, 0, 1, 0),
     val savedDocuments: List<DocumentSummary> = emptyList(),
+    val autosaveDrafts: List<AutosaveDraftEntry> = emptyList(),
+    val savedFolderInfo: SavedFolderInfo? = null,
     val librarySearchQuery: String = "",
     val currentRevisions: List<DocumentRevisionSummary> = emptyList(),
     val activeTab: RibbonTab = RibbonTab.HOME,

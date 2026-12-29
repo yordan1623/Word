@@ -37,9 +37,11 @@ object PaginationEngine {
         }
 
         val setup = document.pageSetup
-        // Compute vertical budget and line width directly from exact physical paper size (pt) and margins
+        // Compute vertical budget and page geometry directly from exact physical paper size (pt) and margins
         val verticalBudget = setup.usableHeightPt.coerceAtLeast(180f)
-        val charsPerLine = computeCharsPerLine(usableWidthPt = setup.usableWidthPt)
+        val pageWidthPt = setup.effectiveWidthPt
+        val leftMarginPt = setup.resolvedLeftMarginPt
+        val rightMarginPt = setup.resolvedRightMarginPt
 
         val pages = mutableListOf<MutableList<DocumentBlock>>()
         var currentPage = mutableListOf<DocumentBlock>()
@@ -53,7 +55,12 @@ object PaginationEngine {
                 continue
             }
 
-            val blockHeight = estimateBlockHeightDp(block, charsPerLine)
+            val blockHeight = estimateBlockHeightDp(
+                block = block,
+                pageWidthPt = pageWidthPt,
+                leftMarginPt = leftMarginPt,
+                rightMarginPt = rightMarginPt
+            )
             if (currentPage.isNotEmpty() && usedHeight + blockHeight > verticalBudget) {
                 pages.add(currentPage)
                 currentPage = mutableListOf()
@@ -78,24 +85,21 @@ object PaginationEngine {
         }
     }
 
-    private fun computeCharsPerLine(usableWidthPt: Float): Float {
-        // Average 12pt proportional glyph advance ≈ 6.1pt
-        return (usableWidthPt / 6.1f).coerceIn(22f, 120f)
-    }
-
-    private fun estimateBlockHeightDp(block: DocumentBlock, baseCharsPerLine: Float): Float {
+    private fun estimateBlockHeightDp(
+        block: DocumentBlock,
+        pageWidthPt: Float,
+        leftMarginPt: Float,
+        rightMarginPt: Float
+    ): Float {
         return when (block) {
             is ParagraphBlock -> {
-                val maxFontPt = block.runs.maxOfOrNull { it.format.fontSizePt } ?: 12f
-                val fontScale = (maxFontPt / 12f).coerceIn(0.75f, 2.6f)
-                val customIndentPenalty = ((block.leftIndentDp + block.rightIndentDp) / 7f).coerceAtLeast(0f)
-                val indentPenalty = block.indentLevel * 4f + customIndentPenalty + if (block.listType != ListStyleType.NONE) 3f else 0f
-                val effectiveCharsPerLine = max(14f, (baseCharsPerLine / fontScale) - indentPenalty)
-                val textLen = max(1, block.plainText.length)
-                val explicitNewlines = block.plainText.count { it == '\n' }
-                val lines = max(1, ceil(textLen / effectiveCharsPerLine).toInt() + explicitNewlines)
-                val lineHeightDp = maxFontPt * 1.38f * block.lineSpacing
-                (lines * lineHeightDp) + block.spaceBeforeDp + block.spaceAfterDp + 4f
+                val layoutMetrics = ParagraphLayoutEngine.resolveLayout(
+                    paragraph = block,
+                    pageWidth = pageWidthPt,
+                    leftMargin = leftMarginPt,
+                    rightMargin = rightMarginPt
+                )
+                ParagraphLayoutEngine.estimateParagraphHeightDp(block, layoutMetrics) + 4f
             }
             is TableBlock -> {
                 val captionHeight = if (block.caption.isNotBlank()) 28f else 0f

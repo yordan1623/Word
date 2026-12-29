@@ -238,6 +238,9 @@ object FormattingEngine {
     fun extractFormatAt(paragraph: ParagraphBlock, offset: Int): TextStyleFormat {
         if (paragraph.runs.isEmpty()) return TextStyleFormat()
         val safeOffset = offset.coerceIn(0, paragraph.plainText.length)
+        if (safeOffset == 0) {
+            return paragraph.runs.first().format
+        }
         var cursor = 0
         for (run in paragraph.runs) {
             val end = cursor + run.text.length
@@ -247,6 +250,63 @@ object FormattingEngine {
             cursor = end
         }
         return paragraph.runs.last().format
+    }
+
+    /**
+     * Resolves the toolbar/ribbon formatting state for either a collapsed caret or an active
+     * character selection range `[startOffset, endOffset)` (forward or backward).
+     *
+     * - Collapsed caret (`start == end`): inspects the character immediately preceding the caret
+     *   (or the first run at offset 0), matching Word / Google Docs caret affinity.
+     * - Range selection (`start != end`): boolean toggles (Bold, Italic, Underline, Strikethrough)
+     *   are active only when ALL selected characters share that attribute; uniform script/highlight
+     *   are preserved and primary font metrics come from the first selected run.
+     */
+    fun extractFormatForSelection(
+        paragraph: ParagraphBlock,
+        startOffset: Int,
+        endOffset: Int
+    ): TextStyleFormat {
+        if (paragraph.runs.isEmpty()) return TextStyleFormat()
+        val totalLen = paragraph.plainText.length
+        val safeStart = min(startOffset, endOffset).coerceIn(0, totalLen)
+        val safeEnd = max(startOffset, endOffset).coerceIn(0, totalLen)
+
+        if (safeStart == safeEnd) {
+            return extractFormatAt(paragraph, safeStart)
+        }
+
+        val selectedRuns = sliceRuns(paragraph.runs, safeStart, safeEnd)
+            .filter { it.text.isNotEmpty() }
+        if (selectedRuns.isEmpty()) {
+            return extractFormatAt(paragraph, safeStart)
+        }
+
+        val first = selectedRuns.first().format
+        if (selectedRuns.size == 1) {
+            return first
+        }
+
+        return TextStyleFormat(
+            fontFamily = first.fontFamily,
+            fontSizePt = first.fontSizePt,
+            isBold = selectedRuns.all { it.format.isBold },
+            isItalic = selectedRuns.all { it.format.isItalic },
+            isUnderline = selectedRuns.all { it.format.isUnderline },
+            isStrikethrough = selectedRuns.all { it.format.isStrikethrough },
+            script = if (selectedRuns.all { it.format.script == first.script }) {
+                first.script
+            } else {
+                com.example.domain.model.TextScript.NONE
+            },
+            letterSpacingSp = first.letterSpacingSp,
+            textColorArgb = first.textColorArgb,
+            highlightColorArgb = if (selectedRuns.all { it.format.highlightColorArgb == first.highlightColorArgb }) {
+                first.highlightColorArgb
+            } else {
+                null
+            }
+        )
     }
 
     fun splitParagraph(

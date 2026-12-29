@@ -42,9 +42,11 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SaveAs
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.ViewDay
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.HorizontalDivider
@@ -105,8 +107,10 @@ data class RibbonActions(
     val onOpenStartHome: () -> Unit,
     val onNewDocument: () -> Unit,
     val onNewFromTemplate: () -> Unit,
+    val onImportDocx: () -> Unit,
     val onOpenLibrary: () -> Unit,
     val onSaveDocument: () -> Unit,
+    val onOpenSaveAsDialog: () -> Unit,
     val onOpenRevisionHistory: () -> Unit,
     val onRenameDocument: () -> Unit,
     val onDuplicateDocument: () -> Unit,
@@ -300,11 +304,13 @@ private fun FileRibbonTab(actions: RibbonActions) {
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         RibbonLargeAction(Icons.Filled.Home, "Inicio", false, "file_start_home", actions.onOpenStartHome)
+        RibbonLargeAction(Icons.Filled.UploadFile, "Importar\n.docx", false, "file_import_docx", actions.onImportDocx)
+        RibbonLargeAction(Icons.Filled.Save, "Guardar", false, "file_save", actions.onSaveDocument)
+        RibbonLargeAction(Icons.Filled.SaveAs, "Guardar\ncomo...", false, "file_save_as", actions.onOpenSaveAsDialog)
         RibbonLargeAction(Icons.Filled.PictureAsPdf, "Exportar\nPDF", false, "file_export_pdf", actions.onExportPdf)
         RibbonLargeAction(Icons.Filled.CreateNewFolder, "Nuevo", false, "file_new", actions.onNewDocument)
         RibbonLargeAction(Icons.Filled.NoteAdd, "Plantillas", false, "file_template", actions.onNewFromTemplate)
         RibbonLargeAction(Icons.Filled.FolderOpen, "Abrir local", false, "file_open", actions.onOpenLibrary)
-        RibbonLargeAction(Icons.Filled.Save, "Guardar", false, "file_save", actions.onSaveDocument)
         RibbonLargeAction(Icons.Filled.History, "Historial", false, "file_history", actions.onOpenRevisionHistory)
         RibbonLargeAction(Icons.Filled.DriveFileRenameOutline, "Renombrar", false, "file_rename", actions.onRenameDocument)
         RibbonLargeAction(Icons.Filled.ContentCopy, "Duplicar", false, "file_duplicate", actions.onDuplicateDocument)

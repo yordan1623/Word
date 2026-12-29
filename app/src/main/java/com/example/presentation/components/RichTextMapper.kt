@@ -153,3 +153,16 @@ fun TextAlignment.toComposeTextAlign(): TextAlign = when (this) {
     TextAlignment.RIGHT -> TextAlign.End
     TextAlignment.JUSTIFY -> TextAlign.Justify
 }
+
+/**
+ * Resolves placeholder alignment for empty paragraphs.
+ * Justified paragraphs align their last/only line to the start edge, so the
+ * single-line placeholder ("Escribe aquí...") stays left-aligned rather than stretched.
+ */
+fun TextAlignment.toComposePlaceholderTextAlign(): TextAlign = when (this) {
+    TextAlignment.LEFT -> TextAlign.Start
+    TextAlignment.CENTER -> TextAlign.Center
+    TextAlignment.RIGHT -> TextAlign.End
+    TextAlignment.JUSTIFY -> TextAlign.Start
+}
+

@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.domain.engine.ParagraphLayoutEngine
 import com.example.domain.model.DividerBlock
 import com.example.domain.model.DocumentBlock
 import com.example.domain.model.DocumentPage
@@ -713,21 +714,26 @@ private fun ReadOnlyParagraph(
     val baseFontPt = (primaryFmt?.fontSizePt ?: 12f) * textScale
     val baseLineHeight = (baseFontPt * 1.42f * paragraph.lineSpacing).sp
 
-    val totalLeftIndentDp = (paragraph.indentLevel * 18f) + paragraph.leftIndentDp
-    val firstLineDp = paragraph.firstLineIndentDp
-    val rowStartDp = if (firstLineDp < 0f) {
-        (totalLeftIndentDp + firstLineDp).coerceAtLeast(0f)
-    } else {
-        totalLeftIndentDp.coerceAtLeast(0f)
-    }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val layoutMetrics = ParagraphLayoutEngine.resolveLayout(
+            paragraph = paragraph,
+            pageWidth = maxWidth.value.coerceAtLeast(ParagraphLayoutEngine.MIN_USABLE_WIDTH),
+            leftMargin = 0f,
+            rightMargin = 0f
+        )
+        val rowStartDp = layoutMetrics.startOffset
+        val rowEndDp = layoutMetrics.endPadding
 
-    val textIndent = with(density) {
-        if (firstLineDp >= 0f) {
-            TextIndent(firstLine = firstLineDp.dp.toSp(), restLine = 0.sp)
-        } else {
-            TextIndent(firstLine = 0.sp, restLine = (-firstLineDp).dp.toSp())
+        val textIndent = with(density) {
+            if (layoutMetrics.firstLineIndent > 0f || layoutMetrics.restLineIndent > 0f) {
+                TextIndent(
+                    firstLine = layoutMetrics.firstLineIndent.dp.toSp(),
+                    restLine = layoutMetrics.restLineIndent.dp.toSp()
+                )
+            } else {
+                TextIndent.None
+            }
         }
-    }
 
     val styledText: AnnotatedString = remember(paragraph.runs, textScale, isNight, inkColor, accentColor) {
         buildAnnotatedString {
@@ -770,45 +776,46 @@ private fun ReadOnlyParagraph(
         }
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                start = rowStartDp.dp,
-                end = paragraph.rightIndentDp.coerceAtLeast(0f).dp,
-                top = (paragraph.spaceBeforeDp * 1.05f).dp,
-                bottom = (paragraph.spaceAfterDp * 1.15f).dp
-            ),
-        verticalAlignment = Alignment.Top
-    ) {
-        if (paragraph.styleType == ParagraphStyleType.QUOTE) {
-            Box(
-                modifier = Modifier
-                    .padding(end = 10.dp, top = 3.dp)
-                    .width(3.dp)
-                    .height((baseFontPt * 1.65f).dp)
-                    .background(accentColor.copy(alpha = 0.75f), RoundedCornerShape(2.dp))
-            )
-        }
-        if (paragraph.listType != ListStyleType.NONE) {
-            val marker = if (paragraph.listType == ListStyleType.BULLET) "•" else "${listIndex ?: 1}."
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = rowStartDp.dp,
+                    end = rowEndDp.dp,
+                    top = (paragraph.spaceBeforeDp * 1.05f).dp,
+                    bottom = (paragraph.spaceAfterDp * 1.15f).dp
+                ),
+            verticalAlignment = Alignment.Top
+        ) {
+            if (paragraph.styleType == ParagraphStyleType.QUOTE) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 10.dp, top = 3.dp)
+                        .width(3.dp)
+                        .height((baseFontPt * 1.65f).dp)
+                        .background(accentColor.copy(alpha = 0.75f), RoundedCornerShape(2.dp))
+                )
+            }
+            if (paragraph.listType != ListStyleType.NONE) {
+                val marker = if (paragraph.listType == ListStyleType.BULLET) "•" else "${listIndex ?: 1}."
+                Text(
+                    text = marker,
+                    color = inkColor,
+                    fontSize = baseFontPt.sp,
+                    lineHeight = baseLineHeight,
+                    modifier = Modifier.padding(start = 6.dp, end = 8.dp)
+                )
+            }
             Text(
-                text = marker,
-                color = inkColor,
-                fontSize = baseFontPt.sp,
-                lineHeight = baseLineHeight,
-                modifier = Modifier.padding(start = 6.dp, end = 8.dp)
+                text = styledText,
+                style = TextStyle(
+                    lineHeight = baseLineHeight,
+                    textAlign = paragraph.alignment.toComposeTextAlign(),
+                    textIndent = textIndent
+                ),
+                modifier = Modifier.weight(1f)
             )
         }
-        Text(
-            text = styledText,
-            style = TextStyle(
-                lineHeight = baseLineHeight,
-                textAlign = paragraph.alignment.toComposeTextAlign(),
-                textIndent = textIndent
-            ),
-            modifier = Modifier.weight(1f)
-        )
     }
 }
 

@@ -29,6 +29,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -152,23 +155,36 @@ fun RibbonIconToggle(
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(if (active) palette.ribbonActiveBg else Color.Transparent)
             .then(
-                if (active) Modifier.border(1.dp, palette.ribbonActiveBorder, RoundedCornerShape(4.dp))
+                if (active) Modifier.border(1.5.dp, palette.ribbonActiveBorder, RoundedCornerShape(6.dp))
                 else Modifier
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 5.dp)
+            .semantics { selected = active }
+            .clickable(role = Role.Checkbox, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDesc,
-            tint = if (active) palette.ribbonAccentText else palette.ribbonIconDefault,
-            modifier = Modifier.size(18.dp)
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDesc,
+                tint = if (active) palette.ribbonAccentText else palette.ribbonIconDefault,
+                modifier = Modifier.size(18.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .width(14.dp)
+                    .height(2.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(if (active) palette.ribbonActiveBorder else Color.Transparent)
+            )
+        }
     }
 }
 
@@ -184,24 +200,37 @@ fun RibbonTextToggle(
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(if (active) palette.ribbonActiveBg else Color.Transparent)
             .then(
-                if (active) Modifier.border(1.dp, palette.ribbonActiveBorder, RoundedCornerShape(4.dp))
+                if (active) Modifier.border(1.5.dp, palette.ribbonActiveBorder, RoundedCornerShape(6.dp))
                 else Modifier
             )
-            .clickable(onClick = onClick)
+            .semantics { selected = active }
+            .clickable(role = Role.Checkbox, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 4.dp)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            color = if (active) palette.ribbonAccentText else palette.ribbonIconDefault,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
-        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                color = if (active) palette.ribbonAccentText else palette.ribbonIconDefault,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+            Box(
+                modifier = Modifier
+                    .width(14.dp)
+                    .height(2.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(if (active) palette.ribbonActiveBorder else Color.Transparent)
+            )
+        }
     }
 }
 

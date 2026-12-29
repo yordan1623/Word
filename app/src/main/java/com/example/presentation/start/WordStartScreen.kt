@@ -45,11 +45,17 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -72,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.autosave.AutosaveDraftEntry
 import com.example.domain.model.DocumentSummary
 import com.example.domain.model.DocumentTemplateCatalog
 import com.example.domain.model.DocumentTemplateSpec
@@ -98,10 +105,14 @@ private enum class RecentFilterTab(val labelEs: String) {
 @Composable
 fun WordStartScreen(
     recentDocuments: List<DocumentSummary>,
+    autosaveDrafts: List<AutosaveDraftEntry> = emptyList(),
     searchQuery: String,
     hasActiveDocument: Boolean,
     onSearchQueryChange: (String) -> Unit,
     onCreateFromTemplate: (DocumentTemplateSpec) -> Unit,
+    onImportDocx: () -> Unit = {},
+    onRecoverDraft: (String) -> Unit = {},
+    onDismissDraft: (String) -> Unit = {},
     onOpenDocument: (String) -> Unit,
     onTogglePin: (String, Boolean) -> Unit,
     onDeleteDocument: (String) -> Unit,
@@ -180,10 +191,14 @@ fun WordStartScreen(
                                     templates = filteredTemplates,
                                     selectedCategory = selectedCategory,
                                     onSelectCategory = { selectedCategory = it },
+                                    autosaveDrafts = autosaveDrafts,
                                     recentDocuments = displayedRecents,
                                     recentFilter = recentFilter,
                                     onSelectRecentFilter = { recentFilter = it },
                                     onCreateFromTemplate = onCreateFromTemplate,
+                                    onImportDocx = onImportDocx,
+                                    onRecoverDraft = onRecoverDraft,
+                                    onDismissDraft = onDismissDraft,
                                     onOpenDocument = onOpenDocument,
                                     onTogglePin = onTogglePin,
                                     onDeleteDocument = onDeleteDocument,
@@ -195,10 +210,14 @@ fun WordStartScreen(
                                     templates = filteredTemplates,
                                     selectedCategory = selectedCategory,
                                     onSelectCategory = { selectedCategory = it },
+                                    autosaveDrafts = autosaveDrafts,
                                     recentDocuments = displayedRecents,
                                     recentFilter = recentFilter,
                                     onSelectRecentFilter = { recentFilter = it },
                                     onCreateFromTemplate = onCreateFromTemplate,
+                                    onImportDocx = onImportDocx,
+                                    onRecoverDraft = onRecoverDraft,
+                                    onDismissDraft = onDismissDraft,
                                     onOpenDocument = onOpenDocument,
                                     onTogglePin = onTogglePin,
                                     onDeleteDocument = onDeleteDocument,
@@ -217,9 +236,13 @@ fun WordStartScreen(
 
                         StartNavSection.OPEN -> OpenExplorerContent(
                             columns = if (metrics.widthDp >= 680f) 2 else 1,
+                            autosaveDrafts = autosaveDrafts,
                             documents = displayedRecents,
                             recentFilter = recentFilter,
                             onSelectRecentFilter = { recentFilter = it },
+                            onImportDocx = onImportDocx,
+                            onRecoverDraft = onRecoverDraft,
+                            onDismissDraft = onDismissDraft,
                             onOpenDocument = onOpenDocument,
                             onTogglePin = onTogglePin,
                             onDeleteDocument = onDeleteDocument,
@@ -340,10 +363,14 @@ private fun TwoPaneTabletHomeDashboard(
     templates: List<DocumentTemplateSpec>,
     selectedCategory: TemplateCategory,
     onSelectCategory: (TemplateCategory) -> Unit,
+    autosaveDrafts: List<AutosaveDraftEntry>,
     recentDocuments: List<DocumentSummary>,
     recentFilter: RecentFilterTab,
     onSelectRecentFilter: (RecentFilterTab) -> Unit,
     onCreateFromTemplate: (DocumentTemplateSpec) -> Unit,
+    onImportDocx: () -> Unit,
+    onRecoverDraft: (String) -> Unit,
+    onDismissDraft: (String) -> Unit,
     onOpenDocument: (String) -> Unit,
     onTogglePin: (String, Boolean) -> Unit,
     onDeleteDocument: (String) -> Unit,
@@ -356,7 +383,7 @@ private fun TwoPaneTabletHomeDashboard(
             .fillMaxSize()
             .testTag("start_two_pane_tablet_dashboard")
     ) {
-        // Left Pane: Blank Document CTA + Multi-column Template Gallery
+        // Left Pane: Blank Document CTA + Import .docx + Multi-column Template Gallery
         LazyVerticalGrid(
             columns = GridCells.Fixed(gridColumns),
             modifier = Modifier
@@ -367,7 +394,10 @@ private fun TwoPaneTabletHomeDashboard(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(span = { GridItemSpan(gridColumns) }) {
-                FeaturedBlankBanner(onClick = { onCreateFromTemplate(blankSpec) })
+                FeaturedQuickActionsRow(
+                    onCreateBlank = { onCreateFromTemplate(blankSpec) },
+                    onImportDocx = onImportDocx
+                )
             }
             item(span = { GridItemSpan(gridColumns) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -392,7 +422,7 @@ private fun TwoPaneTabletHomeDashboard(
 
         VerticalDivider(thickness = 1.dp, color = RibbonBorder)
 
-        // Right Pane: Dedicated Recent & Pinned Files Panel always visible in Tablet Landscape
+        // Right Pane: Recovery Drafts (24h) + Recent & Pinned Files Panel always visible in Tablet Landscape
         Column(
             modifier = Modifier
                 .weight(0.85f)
@@ -441,14 +471,29 @@ private fun TwoPaneTabletHomeDashboard(
 
             Spacer(Modifier.height(8.dp))
 
-            if (recentDocuments.isEmpty()) {
-                EmptyRecentFilesCard(isPinnedFilter = recentFilter == RecentFilterTab.PINNED)
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp)
-                ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 16.dp)
+            ) {
+                if (autosaveDrafts.isNotEmpty()) {
+                    item(key = "tablet_recovery_header") {
+                        AutosaveRecoverySectionHeader(count = autosaveDrafts.size)
+                    }
+                    lazyListItems(autosaveDrafts, key = { "tablet_draft_${it.id}" }) { draft ->
+                        AutosaveDraftCard(
+                            draft = draft,
+                            onRecover = { onRecoverDraft(draft.id) },
+                            onDismiss = { onDismissDraft(draft.id) }
+                        )
+                    }
+                }
+
+                if (recentDocuments.isEmpty()) {
+                    item(key = "tablet_empty_recent") {
+                        EmptyRecentFilesCard(isPinnedFilter = recentFilter == RecentFilterTab.PINNED)
+                    }
+                } else {
                     lazyListItems(recentDocuments, key = { "tablet_recent_${it.id}" }) { doc ->
                         RecentDocumentRowCard(
                             doc = doc,
@@ -470,10 +515,14 @@ private fun HomeDashboardContent(
     templates: List<DocumentTemplateSpec>,
     selectedCategory: TemplateCategory,
     onSelectCategory: (TemplateCategory) -> Unit,
+    autosaveDrafts: List<AutosaveDraftEntry>,
     recentDocuments: List<DocumentSummary>,
     recentFilter: RecentFilterTab,
     onSelectRecentFilter: (RecentFilterTab) -> Unit,
     onCreateFromTemplate: (DocumentTemplateSpec) -> Unit,
+    onImportDocx: () -> Unit,
+    onRecoverDraft: (String) -> Unit,
+    onDismissDraft: (String) -> Unit,
     onOpenDocument: (String) -> Unit,
     onTogglePin: (String, Boolean) -> Unit,
     onDeleteDocument: (String) -> Unit,
@@ -488,11 +537,30 @@ private fun HomeDashboardContent(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Featured Blank Document Quick Action Banner
+        // Featured Blank Document + Import .docx Quick Action Banner
         item(span = { GridItemSpan(gridColumns) }) {
-            FeaturedBlankBanner(
-                onClick = { onCreateFromTemplate(blankSpec) }
+            FeaturedQuickActionsRow(
+                onCreateBlank = { onCreateFromTemplate(blankSpec) },
+                onImportDocx = onImportDocx
             )
+        }
+
+        // 24h Autosave Recovery Drafts Section (shown immediately when unsaved drafts exist)
+        if (autosaveDrafts.isNotEmpty()) {
+            item(span = { GridItemSpan(gridColumns) }) {
+                AutosaveRecoverySectionHeader(count = autosaveDrafts.size)
+            }
+            items(
+                items = autosaveDrafts,
+                key = { "home_draft_${it.id}" },
+                span = { GridItemSpan(gridColumns) }
+            ) { draft ->
+                AutosaveDraftCard(
+                    draft = draft,
+                    onRecover = { onRecoverDraft(draft.id) },
+                    onDismiss = { onDismissDraft(draft.id) }
+                )
+            }
         }
 
         // Template Gallery Header & Category Filter Strip
@@ -621,9 +689,13 @@ private fun NewTemplateGalleryContent(
 @Composable
 private fun OpenExplorerContent(
     columns: Int,
+    autosaveDrafts: List<AutosaveDraftEntry>,
     documents: List<DocumentSummary>,
     recentFilter: RecentFilterTab,
     onSelectRecentFilter: (RecentFilterTab) -> Unit,
+    onImportDocx: () -> Unit,
+    onRecoverDraft: (String) -> Unit,
+    onDismissDraft: (String) -> Unit,
     onOpenDocument: (String) -> Unit,
     onTogglePin: (String, Boolean) -> Unit,
     onDeleteDocument: (String) -> Unit,
@@ -663,11 +735,38 @@ private fun OpenExplorerContent(
                         }
                     }
                 }
-                TextButton(onClick = onCreateBlank) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Nuevo")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(
+                        onClick = onImportDocx,
+                        modifier = Modifier.testTag("explorer_import_docx")
+                    ) {
+                        Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Importar .docx", fontSize = 12.sp)
+                    }
+                    TextButton(onClick = onCreateBlank) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Nuevo")
+                    }
                 }
+            }
+        }
+
+        if (autosaveDrafts.isNotEmpty()) {
+            item(span = { GridItemSpan(columns) }) {
+                AutosaveRecoverySectionHeader(count = autosaveDrafts.size)
+            }
+            items(
+                items = autosaveDrafts,
+                key = { "explorer_draft_${it.id}" },
+                span = { GridItemSpan(columns) }
+            ) { draft ->
+                AutosaveDraftCard(
+                    draft = draft,
+                    onRecover = { onRecoverDraft(draft.id) },
+                    onDismiss = { onDismissDraft(draft.id) }
+                )
             }
         }
 
@@ -683,6 +782,185 @@ private fun OpenExplorerContent(
                     onOpen = { onOpenDocument(doc.id) },
                     onTogglePin = { onTogglePin(doc.id, !doc.isPinned) },
                     onDelete = { onDeleteDocument(doc.id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeaturedQuickActionsRow(
+    onCreateBlank: () -> Unit,
+    onImportDocx: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FeaturedBlankBanner(onClick = onCreateBlank)
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color.White,
+            border = BorderStroke(1.dp, RibbonBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .clickable(onClick = onImportDocx)
+                .testTag("start_import_docx_button")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(WordBluePrimary.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.UploadFile,
+                        contentDescription = "Importar archivo .docx",
+                        tint = WordBluePrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Abrir / Importar archivo .docx",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = RibbonIconDefault
+                    )
+                    Text(
+                        text = "Abre documentos de Microsoft Word o Google Docs desde tu dispositivo",
+                        color = RibbonIconMuted,
+                        fontSize = 11.5.sp,
+                        maxLines = 2
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutosaveRecoverySectionHeader(count: Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Restore,
+            contentDescription = "Recuperación automática",
+            tint = Color(0xFFB45309),
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = "Recuperación automática ($count)",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = RibbonIconDefault
+        )
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = Color(0xFFFEF3C7)
+        ) {
+            Text(
+                text = "Vigencia 24 h",
+                color = Color(0xFF92400E),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutosaveDraftCard(
+    draft: AutosaveDraftEntry,
+    onRecover: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = Color(0xFFFFFBEB),
+        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onRecover)
+            .testTag("recovery_draft_card_${draft.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFFFEF3C7)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Schedule,
+                    contentDescription = "Borrador temporal",
+                    tint = Color(0xFFB45309),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = draft.title,
+                    color = RibbonIconDefault,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (draft.previewSnippet.isNotBlank()) {
+                    Text(
+                        text = draft.previewSnippet,
+                        color = RibbonIconMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = "Autoguardado: ${draft.savedTimeLabelEs()} · ${draft.remainingLabelEs()}",
+                    color = Color(0xFF92400E),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Button(
+                onClick = onRecover,
+                colors = ButtonDefaults.buttonColors(containerColor = WordBluePrimary),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("recover_draft_${draft.id}")
+            ) {
+                Text("Recuperar", fontSize = 11.5.sp)
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("dismiss_draft_${draft.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Descartar borrador temporal",
+                    tint = RibbonIconMuted,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

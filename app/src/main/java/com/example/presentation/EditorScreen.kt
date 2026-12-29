@@ -44,13 +44,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.docx.DocxService
 import com.example.data.media.DocumentImageStorage
+import com.example.data.storage.ExportDocumentFormat
 import com.example.domain.engine.TableEngine
 import com.example.domain.model.ImageBlock
 import com.example.domain.model.TableBlock
 import com.example.presentation.components.DocumentCanvas
 import com.example.presentation.components.DocumentCanvasCallbacks
 import com.example.presentation.components.DocumentLibraryDialog
+import com.example.presentation.components.DocxImportNoticeDialog
 import com.example.presentation.components.FindReplaceBar
 import com.example.presentation.components.ImageEditorCallbacks
 import com.example.presentation.components.ImagePropertiesPanel
@@ -59,6 +62,7 @@ import com.example.presentation.components.LanguagePickerDialog
 import com.example.presentation.components.ProofingReportDialog
 import com.example.presentation.components.RenameDocumentDialog
 import com.example.presentation.components.RevisionHistoryDialog
+import com.example.presentation.components.SaveDocumentDialog
 import com.example.presentation.components.TableBordersAndShadingDialog
 import com.example.presentation.components.TableEditorCallbacks
 import com.example.presentation.components.TopTitleBar
@@ -101,6 +105,7 @@ fun EditorScreen(
     val shortcutRegistry = remember { ShortcutRegistry() }
     var isFindBarFocused by remember { mutableStateOf(false) }
     var gestureFeedback by remember { mutableStateOf<String?>(null) }
+    var pendingSaveAfterFolderPick by remember { mutableStateOf<Pair<String, ExportDocumentFormat>?>(null) }
 
     // Hoisted canvas scroll states persist smoothly across orientation changes and Reading/Focus transitions
     val canvasListState = rememberLazyListState()
@@ -124,6 +129,49 @@ fun EditorScreen(
                 }
             }
         }
+    }
+
+    // Zero-permission SAF .docx Document Picker
+    val docxImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importDocxFromUri(uri)
+        }
+    }
+
+    val launchDocxImport: () -> Unit = {
+        docxImportLauncher.launch(
+            arrayOf(
+                DocxService.DOCX_MIME_TYPE,
+                "application/octet-stream"
+            )
+        )
+    }
+
+    // Zero-permission SAF Folder Picker (ACTION_OPEN_DOCUMENT_TREE) with persistable grants
+    lateinit var launchFolderPicker: () -> Unit
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        val pending = pendingSaveAfterFolderPick
+        pendingSaveAfterFolderPick = null
+        if (treeUri != null) {
+            viewModel.onFolderSelected(treeUri)
+            if (pending != null) {
+                viewModel.saveDocumentToSelectedFolder(
+                    fileNameInput = pending.first,
+                    format = pending.second,
+                    onNeedFolderSelection = {
+                        pendingSaveAfterFolderPick = pending
+                        launchFolderPicker()
+                    }
+                )
+            }
+        }
+    }
+    launchFolderPicker = {
+        folderPickerLauncher.launch(null)
     }
 
     val dictationSession = rememberVoiceDictationSession(
@@ -164,10 +212,17 @@ fun EditorScreen(
         }
     }
 
-    // Intercept system back button cleanly across dialogs, dictation, context menu, search bar, Focus/Reading modes, and Editor -> Start Screen
+    val hasSelectedImage = remember(uiState.document.blocks, uiState.selection.blockId) {
+        uiState.document.blocks
+            .filterIsInstance<ImageBlock>()
+            .any { it.id == uiState.selection.blockId }
+    }
+
+    // Intercept system back button cleanly across dialogs, dictation, selected images, context menu, search bar, Focus/Reading modes, and Editor -> Start Screen
     BackHandler(
         enabled = uiState.activeDialog != EditorDialog.None ||
             dictationSession.state.isListening ||
+            hasSelectedImage ||
             uiState.isContextMenuVisible ||
             uiState.isSearchBarVisible ||
             uiState.workspaceMode != EditorWorkspaceMode.STANDARD ||
@@ -176,6 +231,7 @@ fun EditorScreen(
         when {
             uiState.activeDialog != EditorDialog.None -> viewModel.dismissDialog()
             dictationSession.state.isListening -> dictationSession.stopDictation()
+            hasSelectedImage -> viewModel.clearImageSelection()
             uiState.isContextMenuVisible -> viewModel.dismissContextMenu()
             uiState.isSearchBarVisible -> viewModel.toggleSearchBar()
             uiState.workspaceMode != EditorWorkspaceMode.STANDARD -> viewModel.setWorkspaceMode(EditorWorkspaceMode.STANDARD)
@@ -210,8 +266,10 @@ fun EditorScreen(
             onOpenStartHome = viewModel::navigateToStartHome,
             onNewDocument = viewModel::createNewDocument,
             onNewFromTemplate = { viewModel.openDialog(EditorDialog.TemplateSelector) },
+            onImportDocx = launchDocxImport,
             onOpenLibrary = { viewModel.openDialog(EditorDialog.DocumentLibrary) },
-            onSaveDocument = viewModel::saveNow,
+            onSaveDocument = viewModel::openSaveDocumentDialog,
+            onOpenSaveAsDialog = viewModel::openSaveDocumentDialog,
             onOpenRevisionHistory = { viewModel.openDialog(EditorDialog.RevisionHistory) },
             onRenameDocument = { viewModel.openDialog(EditorDialog.RenameDocument) },
             onDuplicateDocument = viewModel::duplicateCurrentDocument,
@@ -292,6 +350,7 @@ fun EditorScreen(
             ),
             imageCallbacks = ImageEditorCallbacks(
                 onSelectImage = viewModel::selectImageBlock,
+                onDeselectImage = viewModel::clearImageSelection,
                 onCommitGeometry = viewModel::updateImageGeometry,
                 onChangeWrapMode = viewModel::updateImageWrapMode,
                 onToggleAspectLock = viewModel::toggleImageAspectLock,
@@ -314,10 +373,14 @@ fun EditorScreen(
                 AppScreen.START_HOME -> {
                     WordStartScreen(
                         recentDocuments = uiState.savedDocuments,
+                        autosaveDrafts = uiState.autosaveDrafts,
                         searchQuery = uiState.librarySearchQuery,
                         hasActiveDocument = !uiState.isLoading && uiState.document.blocks.isNotEmpty(),
                         onSearchQueryChange = viewModel::updateLibrarySearch,
                         onCreateFromTemplate = viewModel::createDocumentFromTemplate,
+                        onImportDocx = launchDocxImport,
+                        onRecoverDraft = viewModel::recoverAutosaveDraft,
+                        onDismissDraft = viewModel::dismissAutosaveDraft,
                         onOpenDocument = viewModel::openDocumentById,
                         onTogglePin = viewModel::togglePinDocument,
                         onDeleteDocument = viewModel::deleteDocumentById,
@@ -387,7 +450,7 @@ fun EditorScreen(
                                                     isDarkMode = uiState.isDarkMode,
                                                     isDictating = dictationSession.state.isListening,
                                                     onNewDocument = viewModel::createNewDocument,
-                                                    onSaveDocument = viewModel::saveNow,
+                                                    onSaveDocument = viewModel::openSaveDocumentDialog,
                                                     onUndo = viewModel::undo,
                                                     onRedo = viewModel::redo,
                                                     onToggleDictation = dictationSession.toggleDictation,
@@ -676,6 +739,31 @@ fun EditorScreen(
                 viewModel.dismissDialog()
                 viewModel.createDocumentFromTemplate(spec)
             },
+            onDismiss = viewModel::dismissDialog
+        )
+        EditorDialog.SaveDocumentAs -> SaveDocumentDialog(
+            initialDocumentTitle = uiState.document.title,
+            savedFolder = uiState.savedFolderInfo,
+            isSaving = uiState.isBusyFileOperation,
+            onChangeFolder = {
+                pendingSaveAfterFolderPick = null
+                launchFolderPicker()
+            },
+            onSave = { fileName, format ->
+                viewModel.saveDocumentToSelectedFolder(
+                    fileNameInput = fileName,
+                    format = format,
+                    onNeedFolderSelection = {
+                        pendingSaveAfterFolderPick = fileName to format
+                        launchFolderPicker()
+                    }
+                )
+            },
+            onDismiss = viewModel::dismissDialog
+        )
+        is EditorDialog.ImportWarningNotice -> DocxImportNoticeDialog(
+            documentTitle = dialog.documentTitle,
+            warnings = dialog.warnings,
             onDismiss = viewModel::dismissDialog
         )
     }

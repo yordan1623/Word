@@ -10,8 +10,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.autosave.AutosaveService
+import com.example.data.docx.DocxService
 import com.example.data.local.WordDatabase
 import com.example.data.repository.LocalDocumentRepository
+import com.example.data.storage.StorageFolderService
 import com.example.presentation.EditorScreen
 import com.example.presentation.viewmodel.EditorViewModel
 import com.example.ui.theme.WordStudioTheme
@@ -21,6 +24,18 @@ class MainActivity : ComponentActivity() {
     private val documentRepository by lazy {
         val db = WordDatabase.getInstance(applicationContext)
         LocalDocumentRepository(db.documentDao(), db.revisionDao())
+    }
+
+    private val docxService by lazy {
+        DocxService(applicationContext)
+    }
+
+    private val autosaveService by lazy {
+        AutosaveService(applicationContext)
+    }
+
+    private val storageFolderService by lazy {
+        StorageFolderService(applicationContext, docxService)
     }
 
     private val prefs by lazy {
@@ -33,7 +48,10 @@ class MainActivity : ComponentActivity() {
             initialDarkMode = prefs.getBoolean("dark_mode_enabled", false),
             onPersistDarkMode = { enabled ->
                 prefs.edit().putBoolean("dark_mode_enabled", enabled).apply()
-            }
+            },
+            docxService = docxService,
+            autosaveService = autosaveService,
+            storageFolderService = storageFolderService
         )
     }
 
@@ -43,6 +61,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
+        AutosaveService.schedulePeriodicCleanup(applicationContext)
 
         setContent {
             val uiState by editorViewModel.uiState.collectAsStateWithLifecycle()
@@ -58,8 +77,18 @@ class MainActivity : ComponentActivity() {
         // in-place without recreating MainActivity; ViewModel, Compose state, cursor, and zoom remain intact.
     }
 
+    override fun onResume() {
+        super.onResume()
+        editorViewModel.onAppResumed()
+    }
+
     override fun onPause() {
         super.onPause()
+        editorViewModel.flushPendingSave()
+    }
+
+    override fun onStop() {
+        super.onStop()
         editorViewModel.flushPendingSave()
     }
 }
