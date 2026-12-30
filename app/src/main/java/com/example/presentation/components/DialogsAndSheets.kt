@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -272,6 +273,56 @@ fun FindReplaceBar(
 }
 
 @Composable
+fun ConfirmDeleteDocumentDialog(
+    documentTitle: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.DeleteOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error
+            )
+        },
+        title = {
+            Text(
+                text = "¿Eliminar documento?",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Text(
+                text = "¿Seguro que deseas eliminar \"$documentTitle\"? Esta acción no se puede deshacer.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("confirm_delete_document_button")
+            ) {
+                Text("Eliminar")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_delete_document_button")
+            ) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@Composable
 fun DocumentLibraryDialog(
     documents: List<DocumentSummary>,
     currentDocumentId: String,
@@ -285,6 +336,10 @@ fun DocumentLibraryDialog(
     onDismiss: () -> Unit
 ) {
     val dateFormat = remember { SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault()) }
+    var pendingDeleteDocId by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingDeleteDoc = remember(pendingDeleteDocId, documents) {
+        pendingDeleteDocId?.let { targetId -> documents.firstOrNull { it.id == targetId } }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -402,7 +457,7 @@ fun DocumentLibraryDialog(
                                     }
                                     if (documents.size > 1 || searchQuery.isNotBlank()) {
                                         IconButton(
-                                            onClick = { onDeleteDocument(doc.id) },
+                                            onClick = { pendingDeleteDocId = doc.id },
                                             modifier = Modifier.testTag("delete_doc_${doc.id}")
                                         ) {
                                             Icon(
@@ -424,6 +479,18 @@ fun DocumentLibraryDialog(
             TextButton(onClick = onDismiss) { Text("Cerrar") }
         }
     )
+
+    if (pendingDeleteDoc != null) {
+        ConfirmDeleteDocumentDialog(
+            documentTitle = pendingDeleteDoc.title,
+            onConfirm = {
+                val idToDelete = pendingDeleteDoc.id
+                pendingDeleteDocId = null
+                onDeleteDocument(idToDelete)
+            },
+            onDismiss = { pendingDeleteDocId = null }
+        )
+    }
 }
 
 @Composable

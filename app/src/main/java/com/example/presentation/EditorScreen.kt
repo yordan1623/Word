@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
@@ -211,7 +212,14 @@ fun EditorScreen(
 
     LaunchedEffect(uiState.statusToast) {
         val msg = uiState.statusToast ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
+        val isError = msg.startsWith("No se pudo", ignoreCase = true) ||
+            msg.contains("dañado", ignoreCase = true) ||
+            msg.contains("inválido", ignoreCase = true) ||
+            msg.contains("error", ignoreCase = true)
+        snackbarHostState.showSnackbar(
+            message = msg,
+            duration = if (isError) SnackbarDuration.Long else SnackbarDuration.Short
+        )
         viewModel.consumeToast()
     }
 

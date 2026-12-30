@@ -1,7 +1,9 @@
 package com.example
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -48,7 +50,7 @@ class MainActivity : ComponentActivity() {
         getSharedPreferences("wordstudio_prefs", MODE_PRIVATE)
     }
 
-    private val editorViewModel: EditorViewModel by viewModels {
+    internal val editorViewModel: EditorViewModel by viewModels {
         EditorViewModel.Factory(
             repository = documentRepository,
             initialDarkMode = prefs.getBoolean("dark_mode_enabled", false),
@@ -76,6 +78,35 @@ class MainActivity : ComponentActivity() {
                 EditorScreen(viewModel = editorViewModel)
             }
         }
+
+        handleIncomingDocxIntent(
+            incomingIntent = intent,
+            isActivityRecreated = savedInstanceState != null
+        )
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingDocxIntent(
+            incomingIntent = intent,
+            isActivityRecreated = false
+        )
+    }
+
+    private fun handleIncomingDocxIntent(
+        incomingIntent: Intent?,
+        isActivityRecreated: Boolean
+    ) {
+        when (val decision = resolveExternalDocxIntent(incomingIntent, isActivityRecreated)) {
+            ExternalDocxIntentDecision.Ignore -> Unit
+            ExternalDocxIntentDecision.InvalidUri -> {
+                editorViewModel.showToast("No se pudo abrir el archivo Word: no se recibió una ruta válida.")
+            }
+            is ExternalDocxIntentDecision.Import -> {
+                editorViewModel.importDocxFromUri(decision.uri)
+            }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -97,5 +128,50 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         editorViewModel.flushPendingSave()
+    }
+
+    internal sealed interface ExternalDocxIntentDecision {
+        data object Ignore : ExternalDocxIntentDecision
+        data object InvalidUri : ExternalDocxIntentDecision
+        data class Import(val uri: Uri) : ExternalDocxIntentDecision
+    }
+
+    companion object {
+        internal const val EXTRA_DOCX_INTENT_HANDLED = "com.example.EXTRA_DOCX_INTENT_HANDLED"
+
+        internal fun resolveExternalDocxIntent(
+            incomingIntent: Intent?,
+            isActivityRecreated: Boolean
+        ): ExternalDocxIntentDecision {
+            if (incomingIntent == null) return ExternalDocxIntentDecision.Ignore
+            if (incomingIntent.action != Intent.ACTION_VIEW) return ExternalDocxIntentDecision.Ignore
+            // Do not re-import the same launch intent when the activity/screen is recreated
+            // or relaunched from the Android Recents history stack.
+            if (isActivityRecreated) return ExternalDocxIntentDecision.Ignore
+            if ((incomingIntent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+                return ExternalDocxIntentDecision.Ignore
+            }
+
+            val alreadyHandled = runCatching {
+                incomingIntent.getBooleanExtra(EXTRA_DOCX_INTENT_HANDLED, false)
+            }.getOrDefault(false)
+            if (alreadyHandled) return ExternalDocxIntentDecision.Ignore
+
+            // Mark consumed immediately so subsequent lifecycle events or duplicate dispatches ignore it.
+            runCatching { incomingIntent.putExtra(EXTRA_DOCX_INTENT_HANDLED, true) }
+
+            val uri = extractIncomingUri(incomingIntent)
+                ?: return ExternalDocxIntentDecision.InvalidUri
+            return ExternalDocxIntentDecision.Import(uri)
+        }
+
+        internal fun extractIncomingUri(intent: Intent): Uri? {
+            intent.data?.let { return it }
+            val clipData = intent.clipData
+            if (clipData != null && clipData.itemCount > 0) {
+                clipData.getItemAt(0)?.uri?.let { return it }
+            }
+            return null
+        }
     }
 }

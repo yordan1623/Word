@@ -39,6 +39,7 @@ import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -705,20 +706,62 @@ class DocxService(private val context: Context) {
 
     suspend fun importFromUri(uri: Uri): DocxImportResult = withContext(Dispatchers.IO) {
         val displayTitle = resolveDisplayNameFromUri(uri) ?: "Documento_Importado.docx"
-        val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
-            ?: return@withContext DocxImportResult(
+        var openError: Throwable? = null
+        val stream: InputStream? = try {
+            context.contentResolver.openInputStream(uri)
+        } catch (ex: Throwable) {
+            openError = ex
+            null
+        } ?: if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path
+            if (!path.isNullOrBlank()) {
+                try {
+                    File(path).inputStream()
+                } catch (ex: Throwable) {
+                    openError = ex
+                    null
+                }
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+
+        if (stream == null) {
+            val friendlyMessage = when (openError) {
+                is SecurityException ->
+                    "No se pudo abrir el archivo Word: permiso de lectura denegado."
+                is FileNotFoundException ->
+                    "No se pudo abrir el archivo Word: el archivo no existe o ya no está disponible."
+                else ->
+                    "No se pudo abrir el archivo seleccionado. Verifica que exista y tenga permisos de lectura."
+            }
+            return@withContext DocxImportResult(
                 document = null,
-                errorMessage = "No se pudo abrir el archivo seleccionado. Verifica que exista y tenga permisos de lectura."
+                errorMessage = friendlyMessage,
+                originalFileName = displayTitle
             )
+        }
+
         val rawBytes = runCatching {
             stream.use { input -> input.readBytes() }
         }.getOrElse {
             return@withContext DocxImportResult(
                 document = null,
-                errorMessage = "No se pudo leer el archivo seleccionado."
+                errorMessage = "No se pudo leer el archivo Word seleccionado.",
+                originalFileName = displayTitle
             )
         }
-        // Mandatory original backup: store an intact byte-for-byte copy before parsing or editing
+        if (rawBytes.isEmpty()) {
+            return@withContext DocxImportResult(
+                document = null,
+                errorMessage = "No se pudo abrir el archivo Word: el archivo está vacío.",
+                originalFileName = displayTitle
+            )
+        }
+        // Mandatory original backup: store an intact byte-for-byte copy before parsing or editing.
+        // The external source URI is read-only and never overwritten.
         val backupFile = createOriginalBackup(rawBytes, displayTitle)
         val result = importFromInputStream(ByteArrayInputStream(rawBytes), displayTitle)
         result.copy(
@@ -1792,11 +1835,26 @@ class DocxService(private val context: Context) {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) return cursor.getString(idx)
+                    if (idx >= 0) {
+                        val queried = cursor.getString(idx)
+                            ?.substringAfterLast('/')
+                            ?.substringAfterLast('\\')
+                            ?.trim()
+                        if (!queried.isNullOrBlank()) return queried
+                    }
                 }
             }
         }
-        return uri.lastPathSegment?.substringAfterLast('/')
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val fileName = uri.path?.let { File(it).name }?.trim()
+            if (!fileName.isNullOrBlank()) return fileName
+        }
+        return uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.substringAfterLast(':')
+            ?.substringAfterLast('\\')
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
     }
 
     private fun newPullParser(bytes: ByteArray): XmlPullParser {

@@ -112,6 +112,8 @@ class EditorViewModel(
 ) : ViewModel(), EditorCommandDispatcher {
 
     private val undoRedo = UndoRedoManager()
+    private var initialLoadJob: Job? = null
+    private var externalDocumentImported: Boolean = false
     private var autosaveJob: Job? = null
     private var aiKeyValidationJob: Job? = null
     private var activeAiActionJob: Job? = null
@@ -224,7 +226,7 @@ class EditorViewModel(
     }
 
     private fun loadInitialDocument() {
-        viewModelScope.launch {
+        initialLoadJob = viewModelScope.launch {
             val savedDocId = savedStateHandle.get<String>(KEY_DOC_ID)
             val savedSelection = savedStateHandle.get<String>(KEY_SEL_BLOCK_ID)?.let { blockId ->
                 ActiveSelection(
@@ -239,6 +241,7 @@ class EditorViewModel(
 
             val doc = savedDocId?.let { repository.getDocumentById(it) }
                 ?: repository.ensureDefaultDocument()
+            if (externalDocumentImported) return@launch
             applyLoadedDocument(
                 doc = doc,
                 restoredSelection = savedSelection?.takeIf { savedDocId == doc.id },
@@ -1182,7 +1185,7 @@ class EditorViewModel(
     fun flushPendingSave() {
         val state = _uiState.value
         if (state.isLoading) return
-        val hasUnsavedChanges = state.saveStatus != SaveStatus.SAVED
+        val hasUnsavedChanges = state.saveStatus != SaveStatus.SAVED || autosaveJob?.isActive == true
         autosaveJob?.cancel()
         val snapshot = state.document
         viewModelScope.launch {
@@ -1201,6 +1204,27 @@ class EditorViewModel(
                     refreshAutosaveDraftsInternal()
                 }
             }
+        }
+    }
+
+    /**
+     * Synchronously (within the caller's coroutine) persists any unsaved edits of the active
+     * document before switching to an externally opened or newly imported document.
+     */
+    private suspend fun persistPendingChangesIfNeeded() {
+        val state = _uiState.value
+        if (state.isLoading) return
+        val hasUnsavedChanges = state.saveStatus != SaveStatus.SAVED || autosaveJob?.isActive == true
+        autosaveJob?.cancel()
+        if (!hasUnsavedChanges) return
+        val snapshot = state.document
+        runCatching {
+            repository.saveDocument(snapshot)
+            autosaveService?.saveDraft(snapshot)
+            refreshAutosaveDraftsInternal()
+        }
+        _uiState.update { current ->
+            if (current.document.id == snapshot.id) current.copy(saveStatus = SaveStatus.SAVED) else current
         }
     }
 
@@ -1274,15 +1298,20 @@ class EditorViewModel(
             postToast("Servicio .docx no disponible")
             return
         }
+        // Cancel any queued autosave timer immediately so we persist deterministically before replacing state.
+        autosaveJob?.cancel()
         viewModelScope.launch {
+            persistPendingChangesIfNeeded()
             _uiState.update { it.copy(isBusyFileOperation = true) }
             val result = service.importFromUri(uri)
             val importedDoc = result.document
             if (!result.isSuccess || importedDoc == null) {
                 _uiState.update { it.copy(isBusyFileOperation = false) }
-                postToast(result.errorMessage ?: "No se pudo importar el archivo .docx")
+                postToast(result.errorMessage ?: "No se pudo abrir el archivo Word (.docx).")
                 return@launch
             }
+            externalDocumentImported = true
+            initialLoadJob?.cancel()
             repository.saveDocument(importedDoc)
             applyLoadedDocument(importedDoc)
             val backupDisplayName = result.originalBackupPath?.substringAfterLast('/')

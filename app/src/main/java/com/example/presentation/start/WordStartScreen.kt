@@ -92,6 +92,7 @@ import com.example.domain.model.PeruvianFormType
 import com.example.domain.model.TemplateCategory
 import com.example.domain.model.TemplatePreviewStyle
 import com.example.presentation.ai.AiSettingsPanelContent
+import com.example.presentation.components.ConfirmDeleteDocumentDialog
 import com.example.presentation.responsive.ResponsiveLayoutMetrics
 import com.example.presentation.state.AiAssistantUiState
 import com.example.presentation.tramites.PeruvianFormsSection
@@ -138,6 +139,14 @@ fun WordStartScreen(
     var activeSection by rememberSaveable { mutableStateOf(StartNavSection.HOME) }
     var selectedCategory by rememberSaveable { mutableStateOf(TemplateCategory.ALL) }
     var recentFilter by rememberSaveable { mutableStateOf(RecentFilterTab.RECENT) }
+    var pendingDeleteDocId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val pendingDeleteDoc = remember(pendingDeleteDocId, recentDocuments) {
+        pendingDeleteDocId?.let { targetId -> recentDocuments.firstOrNull { it.id == targetId } }
+    }
+    val requestDeleteDocument: (String) -> Unit = { docId ->
+        pendingDeleteDocId = docId
+    }
 
     val filteredTemplates = remember(searchQuery, selectedCategory) {
         DocumentTemplateCatalog.filterTemplates(
@@ -219,7 +228,7 @@ fun WordStartScreen(
                                     onDismissDraft = onDismissDraft,
                                     onOpenDocument = onOpenDocument,
                                     onTogglePin = onTogglePin,
-                                    onDeleteDocument = onDeleteDocument,
+                                    onDeleteDocument = requestDeleteDocument,
                                     onOpenFullExplorer = { activeSection = StartNavSection.OPEN }
                                 )
                             } else {
@@ -240,7 +249,7 @@ fun WordStartScreen(
                                     onDismissDraft = onDismissDraft,
                                     onOpenDocument = onOpenDocument,
                                     onTogglePin = onTogglePin,
-                                    onDeleteDocument = onDeleteDocument,
+                                    onDeleteDocument = requestDeleteDocument,
                                     onOpenFullExplorer = { activeSection = StartNavSection.OPEN }
                                 )
                             }
@@ -271,7 +280,7 @@ fun WordStartScreen(
                             onDismissDraft = onDismissDraft,
                             onOpenDocument = onOpenDocument,
                             onTogglePin = onTogglePin,
-                            onDeleteDocument = onDeleteDocument,
+                            onDeleteDocument = requestDeleteDocument,
                             onCreateBlank = {
                                 onCreateFromTemplate(DocumentTemplateCatalog.templates.first())
                             }
@@ -295,6 +304,18 @@ fun WordStartScreen(
                 }
             }
         }
+    }
+
+    if (pendingDeleteDoc != null) {
+        ConfirmDeleteDocumentDialog(
+            documentTitle = pendingDeleteDoc.title,
+            onConfirm = {
+                val idToDelete = pendingDeleteDoc.id
+                pendingDeleteDocId = null
+                onDeleteDocument(idToDelete)
+            },
+            onDismiss = { pendingDeleteDocId = null }
+        )
     }
 }
 
