@@ -332,13 +332,12 @@ class EditorViewModel(
     // --- Navigation & Ribbon ---
 
     fun selectTab(tab: RibbonTab) {
+        if (tab == RibbonTab.FILE) {
+            openFileBackstage()
+            return
+        }
         _uiState.update { state ->
-            val shouldExpand = if (state.activeTab == tab && state.isRibbonExpanded) {
-                true // Keep expanded on re-tap; use chevron to collapse cleanly
-            } else {
-                true
-            }
-            state.copy(activeTab = tab, isRibbonExpanded = shouldExpand)
+            state.copy(activeTab = tab, isRibbonExpanded = true)
         }
     }
 
@@ -851,6 +850,24 @@ class EditorViewModel(
         _uiState.update { it.copy(currentScreen = AppScreen.EDITOR) }
     }
 
+    fun openFileBackstage() {
+        _uiState.update {
+            it.copy(
+                currentScreen = AppScreen.FILE_BACKSTAGE,
+                isContextMenuVisible = false
+            )
+        }
+    }
+
+    fun closeFileBackstage() {
+        _uiState.update {
+            it.copy(
+                currentScreen = AppScreen.EDITOR,
+                activeDialog = EditorDialog.None
+            )
+        }
+    }
+
     fun createDocumentFromTemplate(spec: DocumentTemplateSpec) {
         viewModelScope.launch {
             val nextNum = (_uiState.value.savedDocuments.size + 1).coerceAtLeast(2)
@@ -1151,6 +1168,7 @@ class EditorViewModel(
             )
             repository.saveDocument(copyDoc)
             applyLoadedDocument(copyDoc)
+            _uiState.update { it.copy(currentScreen = AppScreen.EDITOR) }
             postToast("Documento duplicado")
         }
     }

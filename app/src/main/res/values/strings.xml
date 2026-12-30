@@ -81,4 +81,5 @@
     <string name="cd_toc_refresh">Actualizar tabla de contenido</string>
     <string name="cd_toc_customize">Personalizar tabla de contenido</string>
     <string name="cd_toc_delete">Eliminar tabla de contenido</string>
+    <string name="cd_return_to_editor">Regresar al editor</string>
 </resources>

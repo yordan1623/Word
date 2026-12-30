@@ -25,7 +25,8 @@ import com.example.domain.model.ViewLayoutMode
 
 enum class AppScreen {
     START_HOME,
-    EDITOR
+    EDITOR,
+    FILE_BACKSTAGE
 }
 
 enum class EditorWorkspaceMode(val labelEs: String) {

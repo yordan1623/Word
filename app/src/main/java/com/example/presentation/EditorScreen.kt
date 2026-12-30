@@ -75,6 +75,8 @@ import com.example.presentation.components.TocOptionsSheetDialog
 import com.example.presentation.components.TopTitleBar
 import com.example.presentation.components.WordStatsDialog
 import com.example.presentation.components.WordStatusBar
+import com.example.presentation.file.FileBackstageActions
+import com.example.presentation.file.FileBackstageScreen
 import com.example.presentation.input.EditorKeyboardShortcutScope
 import com.example.presentation.input.FloatingContextActionMenu
 import com.example.presentation.input.GestureFeedbackPill
@@ -279,10 +281,11 @@ fun EditorScreen(
             .any { it.id == uiState.selection.blockId }
     }
 
-    // Intercept system back button cleanly across dialogs, dictation, selected floating elements, context menu, search bar, Focus/Reading modes, and Editor -> Start Screen
+    // Intercept system back button cleanly across dialogs, dictation, File Backstage, selected floating elements, context menu, search bar, Focus/Reading modes, and Editor -> Start Screen
     BackHandler(
         enabled = uiState.activeDialog != EditorDialog.None ||
             dictationSession.state.isListening ||
+            uiState.currentScreen == AppScreen.FILE_BACKSTAGE ||
             hasSelectedImage ||
             hasSelectedTable ||
             hasSelectedToc ||
@@ -294,6 +297,7 @@ fun EditorScreen(
         when {
             uiState.activeDialog != EditorDialog.None -> viewModel.dismissDialog()
             dictationSession.state.isListening -> dictationSession.stopDictation()
+            uiState.currentScreen == AppScreen.FILE_BACKSTAGE -> viewModel.closeFileBackstage()
             hasSelectedImage -> viewModel.clearImageSelection()
             hasSelectedTable -> viewModel.clearTableSelection()
             hasSelectedToc -> viewModel.clearTocSelection()
@@ -302,6 +306,33 @@ fun EditorScreen(
             uiState.workspaceMode != EditorWorkspaceMode.STANDARD -> viewModel.setWorkspaceMode(EditorWorkspaceMode.STANDARD)
             uiState.currentScreen == AppScreen.EDITOR -> viewModel.navigateToStartHome()
         }
+    }
+
+    val fileBackstageActions = remember(viewModel) {
+        FileBackstageActions(
+            onReturnToEditor = viewModel::closeFileBackstage,
+            onOpenStartHome = viewModel::navigateToStartHome,
+            onNewDocument = viewModel::createNewDocument,
+            onNewFromTemplate = { viewModel.openDialog(EditorDialog.TemplateSelector) },
+            onImportDocx = launchDocxImport,
+            onOpenLibrary = { viewModel.openDialog(EditorDialog.DocumentLibrary) },
+            onSaveLocalNow = viewModel::saveNow,
+            onOpenSaveAsDialog = viewModel::openSaveDocumentDialog,
+            onExportPdf = { viewModel.openDialog(EditorDialog.PdfExportPreview) },
+            onOpenRevisionHistory = { viewModel.openDialog(EditorDialog.RevisionHistory) },
+            onRenameDocument = { viewModel.openDialog(EditorDialog.RenameDocument) },
+            onDuplicateDocument = viewModel::duplicateCurrentDocument,
+            onOpenWordStats = { viewModel.openDialog(EditorDialog.WordStats) },
+            onBackupLibrary = launchBackupExport,
+            onRestoreLibrary = launchBackupRestore,
+            onOpenLanguagePicker = { viewModel.openDialog(EditorDialog.LanguagePicker) },
+            onOpenShortcutsGuide = { viewModel.openDialog(EditorDialog.ShortcutsGuide) },
+            onOpenAiAssistant = { viewModel.openAiAssistant(autoRun = false) },
+            onOpenAiSettings = viewModel::openAiSettings,
+            onUndo = viewModel::undo,
+            onRedo = viewModel::redo,
+            onToggleDarkMode = viewModel::toggleDarkMode
+        )
     }
 
     val ribbonActions = remember(viewModel) {
@@ -755,6 +786,13 @@ fun EditorScreen(
                             }
                         }
                     }
+                }
+
+                AppScreen.FILE_BACKSTAGE -> {
+                    FileBackstageScreen(
+                        uiState = uiState,
+                        actions = fileBackstageActions
+                    )
                 }
             }
         }

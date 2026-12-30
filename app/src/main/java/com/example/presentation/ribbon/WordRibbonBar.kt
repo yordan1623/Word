@@ -193,12 +193,23 @@ fun WordRibbonBar(
                 horizontalArrangement = Arrangement.spacedBy(if (isWideTablet) 4.dp else 0.dp)
             ) {
                 RibbonTab.entries.forEach { tab ->
-                    val isSelected = uiState.activeTab == tab && uiState.isRibbonExpanded
+                    val isFileTab = tab == RibbonTab.FILE
+                    val isSelected = !isFileTab && uiState.activeTab == tab && uiState.isRibbonExpanded
+                    val tabBg = when {
+                        isSelected -> palette.ribbonSurface
+                        isFileTab -> Color.White.copy(alpha = 0.14f)
+                        else -> Color.Transparent
+                    }
+                    val tabTextColor = when {
+                        isSelected -> palette.ribbonAccentText
+                        isFileTab -> Color.White
+                        else -> palette.tabInactiveText
+                    }
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
-                            .background(if (isSelected) palette.ribbonSurface else Color.Transparent)
+                            .background(tabBg)
                             .clickable { actions.onSelectTab(tab) }
                             .padding(
                                 horizontal = if (isWideTablet) 16.dp else 12.dp,
@@ -209,10 +220,10 @@ fun WordRibbonBar(
                     ) {
                         Text(
                             text = tab.labelEs,
-                            color = if (isSelected) palette.ribbonAccentText else palette.tabInactiveText,
+                            color = tabTextColor,
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontSize = if (isWideTablet) 13.5.sp else 13.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                fontWeight = if (isSelected || isFileTab) FontWeight.SemiBold else FontWeight.Normal
                             ),
                             maxLines = 1
                         )
