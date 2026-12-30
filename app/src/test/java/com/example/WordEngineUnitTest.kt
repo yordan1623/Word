@@ -371,14 +371,14 @@ class WordEngineUnitTest {
     @Test
     fun documentFontsCatalogCoversSerifSansSerifAndMonospaceCategories() {
         val catalog = com.example.ui.theme.DocumentFonts.catalog
-        assertEquals(6, catalog.size)
+        assertEquals(12, catalog.size)
 
         val sansFonts = catalog.filter { it.category == com.example.ui.theme.FontCategory.SANS_SERIF }
         val serifFonts = catalog.filter { it.category == com.example.ui.theme.FontCategory.SERIF }
         val monoFonts = catalog.filter { it.category == com.example.ui.theme.FontCategory.MONOSPACE }
 
-        assertEquals(2, sansFonts.size)
-        assertEquals(2, serifFonts.size)
+        assertEquals(7, sansFonts.size)
+        assertEquals(3, serifFonts.size)
         assertEquals(2, monoFonts.size)
 
         assertEquals(
