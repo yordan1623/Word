@@ -14,9 +14,17 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Crear firma de prueba
+      - name: Restaurar firma fija desde debug.keystore.base64
         run: |
-          keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          if [ ! -s debug.keystore.base64 ]; then
+            echo "Error: falta debug.keystore.base64. Se detiene la compilación para no generar otra firma." >&2
+            exit 1
+          fi
+          tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+          if [ ! -s debug.keystore ]; then
+            echo "Error: no se pudo decodificar debug.keystore desde debug.keystore.base64." >&2
+            exit 1
+          fi
       - name: Compilar APK
         run: bash gradlew assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4

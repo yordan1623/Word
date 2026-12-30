@@ -10,6 +10,10 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.example.data.ai.AiWritingAssistantEngine
 import com.example.data.autosave.AutosaveService
+import com.example.data.backup.BackupRestoreResult
+import com.example.data.backup.LibraryBackupService
+import com.example.data.backup.RestoreConflictPolicy
+import com.example.data.backup.StagedLibraryBackup
 import com.example.data.docx.DocxService
 import com.example.data.media.ImportedImageAsset
 import com.example.data.storage.ExportDocumentFormat
@@ -105,6 +109,7 @@ class EditorViewModel(
     private val docxService: DocxService? = null,
     private val autosaveService: AutosaveService? = null,
     private val storageFolderService: StorageFolderService? = null,
+    private val backupService: LibraryBackupService? = null,
     private val aiService: AiWritingAssistantEngine? = null,
     private val liveGrammarDebounceMs: Long = 1500L,
     private val tocAutoUpdateDebounceMs: Long = 500L,
@@ -114,6 +119,7 @@ class EditorViewModel(
     private val undoRedo = UndoRedoManager()
     private var initialLoadJob: Job? = null
     private var externalDocumentImported: Boolean = false
+    private var pendingStagedBackup: StagedLibraryBackup? = null
     private var autosaveJob: Job? = null
     private var aiKeyValidationJob: Job? = null
     private var activeAiActionJob: Job? = null
@@ -427,6 +433,9 @@ class EditorViewModel(
     }
 
     fun dismissDialog() {
+        if (_uiState.value.activeDialog is EditorDialog.RestoreBackupConfirmation) {
+            pendingStagedBackup = null
+        }
         _uiState.update { it.copy(activeDialog = EditorDialog.None) }
     }
 
@@ -1336,6 +1345,153 @@ class EditorViewModel(
                 }
             )
         }
+    }
+
+    // --- Full Local Library Backup & Restore (Zero-Overwrite Without Confirmation) ---
+
+    fun suggestedBackupFileName(): String {
+        return backupService?.suggestedBackupFileName()
+            ?: "WordStudio_Respaldo.zip"
+    }
+
+    fun exportLibraryBackupToUri(uri: Uri) {
+        val service = backupService ?: run {
+            postToast("Servicio de copia de seguridad no disponible")
+            return
+        }
+        autosaveJob?.cancel()
+        viewModelScope.launch {
+            persistPendingChangesIfNeeded()
+            _uiState.update { it.copy(isBusyFileOperation = true) }
+            val allDocs = repository.getAllDocumentsForBackup()
+            val result = service.exportBackupToUri(uri, allDocs)
+            _uiState.update { it.copy(isBusyFileOperation = false) }
+            if (result.isSuccess) {
+                val docLabel = if (result.documentCount == 1) "1 documento" else "${result.documentCount} documentos"
+                val fileSuffix = result.fileName?.let { " ($it)" }.orEmpty()
+                postToast("Copia de seguridad guardada: $docLabel$fileSuffix")
+            } else {
+                postToast(result.errorMessage ?: "No se pudo guardar la copia de seguridad.")
+            }
+        }
+    }
+
+    fun inspectBackupFromUri(uri: Uri) {
+        val service = backupService ?: run {
+            postToast("Servicio de restauración no disponible")
+            return
+        }
+        autosaveJob?.cancel()
+        viewModelScope.launch {
+            persistPendingChangesIfNeeded()
+            _uiState.update { it.copy(isBusyFileOperation = true) }
+            val existingDocs = repository.getAllDocumentsForBackup()
+            val inspection = service.inspectBackupFromUri(uri, existingDocs)
+            val staged = inspection.staged
+            if (!inspection.isSuccess || staged == null) {
+                _uiState.update { it.copy(isBusyFileOperation = false) }
+                postToast(inspection.errorMessage ?: "No se pudo leer la copia de seguridad.")
+                return@launch
+            }
+
+            if (staged.hasConflicts) {
+                // Hold staged backup in memory and ask for explicit user confirmation before touching Room.
+                pendingStagedBackup = staged
+                _uiState.update { state ->
+                    state.copy(
+                        isBusyFileOperation = false,
+                        activeDialog = EditorDialog.RestoreBackupConfirmation(
+                            sourceLabel = staged.sourceLabel,
+                            backupCreatedAt = staged.createdAt,
+                            totalDocuments = staged.totalCount,
+                            newDocumentCount = staged.newEntries.size,
+                            conflictingTitles = staged.conflictEntries.map { it.snapshot.document.title }
+                        )
+                    )
+                }
+            } else {
+                // No existing documents collide; restore new documents safely without overwriting anything.
+                val restoreResult = service.commitStagedBackup(
+                    staged = staged,
+                    policy = RestoreConflictPolicy.SKIP_CONFLICTS,
+                    existingDocuments = existingDocs,
+                    repository = repository
+                )
+                _uiState.update { it.copy(isBusyFileOperation = false) }
+                postToast(buildRestoreSummaryMessage(restoreResult))
+            }
+        }
+    }
+
+    fun confirmRestoreBackup(policy: RestoreConflictPolicy) {
+        val service = backupService ?: run {
+            dismissDialog()
+            postToast("Servicio de restauración no disponible")
+            return
+        }
+        val staged = pendingStagedBackup ?: run {
+            dismissDialog()
+            return
+        }
+        pendingStagedBackup = null
+        autosaveJob?.cancel()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusyFileOperation = true,
+                    activeDialog = EditorDialog.None
+                )
+            }
+            val existingDocs = repository.getAllDocumentsForBackup()
+            val activeDocId = _uiState.value.document.id
+            val restoreResult = service.commitStagedBackup(
+                staged = staged,
+                policy = policy,
+                existingDocuments = existingDocs,
+                repository = repository
+            )
+            val replacementId = restoreResult.replacedDocumentIdMap[activeDocId]
+            if (replacementId != null) {
+                repository.getDocumentById(replacementId)?.let { refreshed ->
+                    applyLoadedDocument(refreshed)
+                }
+            }
+            _uiState.update { it.copy(isBusyFileOperation = false) }
+            postToast(buildRestoreSummaryMessage(restoreResult))
+        }
+    }
+
+    fun cancelPendingBackupRestore() {
+        pendingStagedBackup = null
+        _uiState.update { it.copy(activeDialog = EditorDialog.None) }
+    }
+
+    private fun buildRestoreSummaryMessage(result: BackupRestoreResult): String {
+        if (result.totalWrittenCount == 0 && result.skippedCount > 0) {
+            return "Restauración finalizada: se conservaron los ${result.skippedCount} documentos existentes."
+        }
+        val parts = mutableListOf<String>()
+        if (result.restoredNewCount > 0) {
+            parts.add(
+                if (result.restoredNewCount == 1) "1 nuevo" else "${result.restoredNewCount} nuevos"
+            )
+        }
+        if (result.copiedCount > 0) {
+            parts.add(
+                if (result.copiedCount == 1) "1 como copia" else "${result.copiedCount} como copias"
+            )
+        }
+        if (result.overwrittenCount > 0) {
+            parts.add(
+                if (result.overwrittenCount == 1) "1 sobrescrito" else "${result.overwrittenCount} sobrescritos"
+            )
+        }
+        if (result.skippedCount > 0) {
+            parts.add(
+                if (result.skippedCount == 1) "1 omitido" else "${result.skippedCount} omitidos"
+            )
+        }
+        return "Copia restaurada: ${parts.joinToString(", ")}."
     }
 
     fun refreshSavedFolderState() {
@@ -4018,6 +4174,7 @@ class EditorViewModel(
         private val docxService: DocxService? = null,
         private val autosaveService: AutosaveService? = null,
         private val storageFolderService: StorageFolderService? = null,
+        private val backupService: LibraryBackupService? = null,
         private val aiService: AiWritingAssistantEngine? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -4030,6 +4187,7 @@ class EditorViewModel(
                 docxService = docxService,
                 autosaveService = autosaveService,
                 storageFolderService = storageFolderService,
+                backupService = backupService,
                 aiService = aiService
             ) as T
         }
@@ -4043,6 +4201,7 @@ class EditorViewModel(
                 docxService = docxService,
                 autosaveService = autosaveService,
                 storageFolderService = storageFolderService,
+                backupService = backupService,
                 aiService = aiService
             ) as T
         }

@@ -15,6 +15,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ai.AiWritingService
 import com.example.data.ai.EncryptedApiKeyStore
 import com.example.data.autosave.AutosaveService
+import com.example.data.backup.LibraryBackupService
 import com.example.data.docx.DocxService
 import com.example.data.local.WordDatabase
 import com.example.data.repository.LocalDocumentRepository
@@ -42,6 +43,10 @@ class MainActivity : ComponentActivity() {
         StorageFolderService(applicationContext, docxService)
     }
 
+    private val libraryBackupService by lazy {
+        LibraryBackupService(applicationContext)
+    }
+
     private val aiWritingService by lazy {
         AiWritingService(vault = EncryptedApiKeyStore(applicationContext))
     }
@@ -60,6 +65,7 @@ class MainActivity : ComponentActivity() {
             docxService = docxService,
             autosaveService = autosaveService,
             storageFolderService = storageFolderService,
+            backupService = libraryBackupService,
             aiService = aiWritingService
         )
     }

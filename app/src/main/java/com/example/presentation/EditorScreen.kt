@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.backup.LibraryBackupService
 import com.example.data.docx.DocxService
 import com.example.data.media.DocumentImageStorage
 import com.example.data.storage.ExportDocumentFormat
@@ -64,6 +65,7 @@ import com.example.presentation.components.InsertTableDialog
 import com.example.presentation.components.LanguagePickerDialog
 import com.example.presentation.components.ProofingReportDialog
 import com.example.presentation.components.RenameDocumentDialog
+import com.example.presentation.components.RestoreBackupConfirmationDialog
 import com.example.presentation.components.RevisionHistoryDialog
 import com.example.presentation.components.SaveDocumentDialog
 import com.example.presentation.components.TableBordersAndShadingDialog
@@ -156,6 +158,37 @@ fun EditorScreen(
             arrayOf(
                 DocxService.DOCX_MIME_TYPE,
                 "application/octet-stream"
+            )
+        )
+    }
+
+    // Zero-permission SAF Full Library Backup (.zip) Export & Restore Launchers
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(LibraryBackupService.BACKUP_MIME_TYPE)
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportLibraryBackupToUri(uri)
+        }
+    }
+
+    val launchBackupExport: () -> Unit = {
+        backupExportLauncher.launch(viewModel.suggestedBackupFileName())
+    }
+
+    val backupRestoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.inspectBackupFromUri(uri)
+        }
+    }
+
+    val launchBackupRestore: () -> Unit = {
+        backupRestoreLauncher.launch(
+            arrayOf(
+                LibraryBackupService.BACKUP_MIME_TYPE,
+                "application/octet-stream",
+                "*/*"
             )
         )
     }
@@ -306,6 +339,8 @@ fun EditorScreen(
             onRenameDocument = { viewModel.openDialog(EditorDialog.RenameDocument) },
             onDuplicateDocument = viewModel::duplicateCurrentDocument,
             onExportPdf = { viewModel.openDialog(EditorDialog.PdfExportPreview) },
+            onBackupLibrary = launchBackupExport,
+            onRestoreLibrary = launchBackupRestore,
             onInsertImage = {
                 imagePickerLauncher.launch(
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -444,6 +479,8 @@ fun EditorScreen(
                             )
                         },
                         onImportDocx = launchDocxImport,
+                        onBackupLibrary = launchBackupExport,
+                        onRestoreLibrary = launchBackupRestore,
                         onRecoverDraft = viewModel::recoverAutosaveDraft,
                         onDismissDraft = viewModel::dismissAutosaveDraft,
                         onOpenDocument = viewModel::openDocumentById,
@@ -922,5 +959,14 @@ fun EditorScreen(
                 onDismiss = viewModel::dismissDialog
             )
         }
+        is EditorDialog.RestoreBackupConfirmation -> RestoreBackupConfirmationDialog(
+            sourceLabel = dialog.sourceLabel,
+            backupCreatedAt = dialog.backupCreatedAt,
+            totalDocuments = dialog.totalDocuments,
+            newDocumentCount = dialog.newDocumentCount,
+            conflictingTitles = dialog.conflictingTitles,
+            onConfirmPolicy = viewModel::confirmRestoreBackup,
+            onDismiss = viewModel::cancelPendingBackupRestore
+        )
     }
 }

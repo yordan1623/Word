@@ -5,6 +5,20 @@ import com.example.domain.model.DocumentRevisionSummary
 import com.example.domain.model.DocumentSummary
 import kotlinx.coroutines.flow.Flow
 
+data class BackupRevisionSnapshot(
+    val id: String,
+    val label: String,
+    val wordCount: Int,
+    val payloadJson: String,
+    val createdAt: Long
+)
+
+data class BackupDocumentSnapshot(
+    val document: DocumentModel,
+    val isPinned: Boolean,
+    val revisions: List<BackupRevisionSnapshot> = emptyList()
+)
+
 /**
  * Clean Architecture contract for persistent local Room document & revision storage.
  */
@@ -23,4 +37,8 @@ interface DocumentRepository {
     fun observeRevisions(documentId: String): Flow<List<DocumentRevisionSummary>>
     suspend fun saveRevisionSnapshot(document: DocumentModel, label: String)
     suspend fun restoreRevision(revisionId: String): DocumentModel?
+
+    // Full library backup & restore support
+    suspend fun getAllDocumentsForBackup(): List<BackupDocumentSnapshot>
+    suspend fun saveRestoredDocument(snapshot: BackupDocumentSnapshot)
 }

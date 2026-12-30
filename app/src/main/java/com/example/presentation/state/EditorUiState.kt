@@ -98,6 +98,13 @@ sealed interface EditorDialog {
     data object AiSettings : EditorDialog
     data object AiAssistant : EditorDialog
     data object TocOptions : EditorDialog
+    data class RestoreBackupConfirmation(
+        val sourceLabel: String?,
+        val backupCreatedAt: Long,
+        val totalDocuments: Int,
+        val newDocumentCount: Int,
+        val conflictingTitles: List<String>
+    ) : EditorDialog
 }
 
 data class AiAssistantUiState(

@@ -21,6 +21,9 @@ interface DocumentDao {
     )
     fun searchDocuments(query: String): Flow<List<DocumentEntity>>
 
+    @Query("SELECT * FROM documents ORDER BY isPinned DESC, updatedAt DESC")
+    suspend fun getAll(): List<DocumentEntity>
+
     @Query("SELECT * FROM documents WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): DocumentEntity?
 
@@ -44,6 +47,9 @@ interface DocumentDao {
 interface DocumentRevisionDao {
     @Query("SELECT * FROM document_revisions WHERE documentId = :documentId ORDER BY createdAt DESC")
     fun observeRevisions(documentId: String): Flow<List<DocumentRevisionEntity>>
+
+    @Query("SELECT * FROM document_revisions WHERE documentId = :documentId ORDER BY createdAt DESC")
+    suspend fun getRevisionsForDocument(documentId: String): List<DocumentRevisionEntity>
 
     @Query("SELECT * FROM document_revisions WHERE id = :revisionId LIMIT 1")
     suspend fun getById(revisionId: String): DocumentRevisionEntity?

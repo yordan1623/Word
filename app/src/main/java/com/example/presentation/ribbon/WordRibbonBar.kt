@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SaveAs
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.TextFields
@@ -116,6 +118,8 @@ data class RibbonActions(
     val onRenameDocument: () -> Unit,
     val onDuplicateDocument: () -> Unit,
     val onExportPdf: () -> Unit,
+    val onBackupLibrary: () -> Unit = {},
+    val onRestoreLibrary: () -> Unit = {},
     // Insert (Insertar) actions
     val onInsertImage: () -> Unit,
     val onInsertCoverHeader: () -> Unit,
@@ -328,6 +332,8 @@ private fun FileRibbonTab(actions: RibbonActions) {
         RibbonLargeAction(Icons.Filled.History, "Historial", false, "file_history", actions.onOpenRevisionHistory)
         RibbonLargeAction(Icons.Filled.DriveFileRenameOutline, "Renombrar", false, "file_rename", actions.onRenameDocument)
         RibbonLargeAction(Icons.Filled.ContentCopy, "Duplicar", false, "file_duplicate", actions.onDuplicateDocument)
+        RibbonLargeAction(Icons.Filled.Backup, "Copia de\nseguridad", false, "file_backup_library", actions.onBackupLibrary)
+        RibbonLargeAction(Icons.Filled.SettingsBackupRestore, "Restaurar\ncopia", false, "file_restore_library", actions.onRestoreLibrary)
     }
 }
 

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.backup.RestoreConflictPolicy
 import com.example.domain.model.DocumentRevisionSummary
 import com.example.domain.model.DocumentStats
 import com.example.domain.model.DocumentSummary
@@ -315,6 +317,134 @@ fun ConfirmDeleteDocumentDialog(
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier.testTag("cancel_delete_document_button")
+            ) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@Composable
+fun RestoreBackupConfirmationDialog(
+    sourceLabel: String?,
+    backupCreatedAt: Long,
+    totalDocuments: Int,
+    newDocumentCount: Int,
+    conflictingTitles: List<String>,
+    onConfirmPolicy: (RestoreConflictPolicy) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val dateFormat = remember { SimpleDateFormat("dd MMM yyyy · HH:mm", Locale.getDefault()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.SettingsBackupRestore,
+                contentDescription = null,
+                tint = WordBluePrimary
+            )
+        },
+        title = {
+            Text(
+                text = "Confirmar restauración",
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = buildString {
+                        append("La copia ")
+                        if (!sourceLabel.isNullOrBlank()) {
+                            append("\"$sourceLabel\" ")
+                        }
+                        append("(${dateFormat.format(Date(backupCreatedAt))}) contiene $totalDocuments ")
+                        append(if (totalDocuments == 1) "documento" else "documentos")
+                        if (newDocumentCount > 0) {
+                            append(" ($newDocumentCount nuevos)")
+                        }
+                        append(".")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RibbonIconMuted
+                )
+
+                Text(
+                    text = if (conflictingTitles.size == 1) {
+                        "1 documento ya existe en tu biblioteca. Elige qué hacer para no sobrescribirlo sin tu permiso:"
+                    } else {
+                        "${conflictingTitles.size} documentos ya existen en tu biblioteca. Elige qué hacer para no sobrescribirlos sin tu permiso:"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = RibbonIconDefault
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFFFFF8E6),
+                    border = BorderStroke(1.dp, Color(0xFFE5C07B)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 120.dp)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(conflictingTitles) { title ->
+                            Text(
+                                text = "• $title",
+                                fontSize = 12.sp,
+                                color = Color(0xFF6B4F1D),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onConfirmPolicy(RestoreConflictPolicy.SKIP_CONFLICTS) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("restore_skip_conflicts_button")
+                    ) {
+                        Text("Conservar existentes (omitir repetidos)")
+                    }
+                    OutlinedButton(
+                        onClick = { onConfirmPolicy(RestoreConflictPolicy.KEEP_BOTH_AS_COPY) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("restore_keep_copies_button")
+                    ) {
+                        Text("Guardar repetidos como copias")
+                    }
+                    Button(
+                        onClick = { onConfirmPolicy(RestoreConflictPolicy.OVERWRITE_EXISTING) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("restore_overwrite_button")
+                    ) {
+                        Text("Sobrescribir existentes")
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("restore_cancel_button")
             ) {
                 Text("Cancelar")
             }

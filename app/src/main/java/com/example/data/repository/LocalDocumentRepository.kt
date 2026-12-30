@@ -24,6 +24,8 @@ import com.example.domain.model.TableCellModel
 import com.example.domain.model.TableRowModel
 import com.example.domain.model.TextAlignment
 import com.example.domain.model.TextRun
+import com.example.domain.repository.BackupDocumentSnapshot
+import com.example.domain.repository.BackupRevisionSnapshot
 import com.example.domain.repository.DocumentRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -230,6 +232,63 @@ class LocalDocumentRepository(
         val restored = DocumentJsonMapper.fromJson(revision.payloadJson) ?: return@withContext null
         saveDocument(restored)
         restored
+    }
+
+    override suspend fun getAllDocumentsForBackup(): List<BackupDocumentSnapshot> = withContext(Dispatchers.IO) {
+        documentDao.getAll().mapNotNull { entity ->
+            val model = DocumentJsonMapper.fromJson(entity.payloadJson) ?: return@mapNotNull null
+            val revisions = revisionDao.getRevisionsForDocument(entity.id).map { rev ->
+                BackupRevisionSnapshot(
+                    id = rev.id,
+                    label = rev.label,
+                    wordCount = rev.wordCount,
+                    payloadJson = rev.payloadJson,
+                    createdAt = rev.createdAt
+                )
+            }
+            BackupDocumentSnapshot(
+                document = model,
+                isPinned = entity.isPinned,
+                revisions = revisions
+            )
+        }
+    }
+
+    override suspend fun saveRestoredDocument(snapshot: BackupDocumentSnapshot) = withContext(Dispatchers.IO) {
+        val doc = snapshot.document
+        val stats = DocumentAnalysisEngine.computeStats(doc)
+        val snippet = DocumentAnalysisEngine.extractPreviewSnippet(doc)
+        val entity = DocumentEntity(
+            id = doc.id,
+            title = doc.title,
+            language = doc.language,
+            previewSnippet = snippet,
+            wordCount = stats.wordCount,
+            pageCount = stats.pageCount,
+            tableCount = stats.tableCount,
+            isPinned = snapshot.isPinned,
+            schemaVersion = 3,
+            academicFormat = doc.academicConfig.style.name,
+            payloadJson = DocumentJsonMapper.toJson(doc),
+            createdAt = doc.createdAt,
+            updatedAt = doc.updatedAt
+        )
+        documentDao.upsert(entity)
+        snapshot.revisions.forEach { rev ->
+            revisionDao.insert(
+                DocumentRevisionEntity(
+                    id = rev.id,
+                    documentId = doc.id,
+                    label = rev.label,
+                    wordCount = rev.wordCount,
+                    payloadJson = rev.payloadJson,
+                    createdAt = rev.createdAt
+                )
+            )
+        }
+        if (snapshot.revisions.isNotEmpty()) {
+            revisionDao.pruneOldRevisions(doc.id, keepCount = 15)
+        }
     }
 
     private fun DocumentEntity.toSummary(): DocumentSummary = DocumentSummary(

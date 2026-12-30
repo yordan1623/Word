@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Button
@@ -124,6 +126,8 @@ fun WordStartScreen(
     onOpenPeruvianForm: (PeruvianFormType) -> Unit = {},
     onCreateAcademicDocument: (AcademicFormatStyle) -> Unit = {},
     onImportDocx: () -> Unit = {},
+    onBackupLibrary: () -> Unit = {},
+    onRestoreLibrary: () -> Unit = {},
     onRecoverDraft: (String) -> Unit = {},
     onDismissDraft: (String) -> Unit = {},
     onOpenDocument: (String) -> Unit,
@@ -224,6 +228,8 @@ fun WordStartScreen(
                                     onOpenTramites = { activeSection = StartNavSection.TRAMITES },
                                     onCreateAcademicDocument = onCreateAcademicDocument,
                                     onImportDocx = onImportDocx,
+                                    onBackupLibrary = onBackupLibrary,
+                                    onRestoreLibrary = onRestoreLibrary,
                                     onRecoverDraft = onRecoverDraft,
                                     onDismissDraft = onDismissDraft,
                                     onOpenDocument = onOpenDocument,
@@ -245,6 +251,8 @@ fun WordStartScreen(
                                     onOpenTramites = { activeSection = StartNavSection.TRAMITES },
                                     onCreateAcademicDocument = onCreateAcademicDocument,
                                     onImportDocx = onImportDocx,
+                                    onBackupLibrary = onBackupLibrary,
+                                    onRestoreLibrary = onRestoreLibrary,
                                     onRecoverDraft = onRecoverDraft,
                                     onDismissDraft = onDismissDraft,
                                     onOpenDocument = onOpenDocument,
@@ -276,6 +284,8 @@ fun WordStartScreen(
                             recentFilter = recentFilter,
                             onSelectRecentFilter = { recentFilter = it },
                             onImportDocx = onImportDocx,
+                            onBackupLibrary = onBackupLibrary,
+                            onRestoreLibrary = onRestoreLibrary,
                             onRecoverDraft = onRecoverDraft,
                             onDismissDraft = onDismissDraft,
                             onOpenDocument = onOpenDocument,
@@ -435,6 +445,8 @@ private fun TwoPaneTabletHomeDashboard(
     onOpenTramites: () -> Unit,
     onCreateAcademicDocument: (AcademicFormatStyle) -> Unit,
     onImportDocx: () -> Unit,
+    onBackupLibrary: () -> Unit,
+    onRestoreLibrary: () -> Unit,
     onRecoverDraft: (String) -> Unit,
     onDismissDraft: (String) -> Unit,
     onOpenDocument: (String) -> Unit,
@@ -464,7 +476,9 @@ private fun TwoPaneTabletHomeDashboard(
                     onCreateBlank = { onCreateFromTemplate(blankSpec) },
                     onOpenTramites = onOpenTramites,
                     onCreateAcademicDocument = onCreateAcademicDocument,
-                    onImportDocx = onImportDocx
+                    onImportDocx = onImportDocx,
+                    onBackupLibrary = onBackupLibrary,
+                    onRestoreLibrary = onRestoreLibrary
                 )
             }
             item(span = { GridItemSpan(gridColumns) }) {
@@ -591,6 +605,8 @@ private fun HomeDashboardContent(
     onOpenTramites: () -> Unit,
     onCreateAcademicDocument: (AcademicFormatStyle) -> Unit,
     onImportDocx: () -> Unit,
+    onBackupLibrary: () -> Unit,
+    onRestoreLibrary: () -> Unit,
     onRecoverDraft: (String) -> Unit,
     onDismissDraft: (String) -> Unit,
     onOpenDocument: (String) -> Unit,
@@ -613,7 +629,9 @@ private fun HomeDashboardContent(
                 onCreateBlank = { onCreateFromTemplate(blankSpec) },
                 onOpenTramites = onOpenTramites,
                 onCreateAcademicDocument = onCreateAcademicDocument,
-                onImportDocx = onImportDocx
+                onImportDocx = onImportDocx,
+                onBackupLibrary = onBackupLibrary,
+                onRestoreLibrary = onRestoreLibrary
             )
         }
 
@@ -770,6 +788,8 @@ private fun OpenExplorerContent(
     recentFilter: RecentFilterTab,
     onSelectRecentFilter: (RecentFilterTab) -> Unit,
     onImportDocx: () -> Unit,
+    onBackupLibrary: () -> Unit,
+    onRestoreLibrary: () -> Unit,
     onRecoverDraft: (String) -> Unit,
     onDismissDraft: (String) -> Unit,
     onOpenDocument: (String) -> Unit,
@@ -785,45 +805,72 @@ private fun OpenExplorerContent(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item(span = { GridItemSpan(columns) }) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RecentFilterTab.entries.forEach { tab ->
-                        val selected = recentFilter == tab
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (selected) RibbonActiveBg else Color.White,
-                            border = BorderStroke(1.dp, if (selected) RibbonActiveBorder else RibbonBorder),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clickable { onSelectRecentFilter(tab) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RecentFilterTab.entries.forEach { tab ->
+                            val selected = recentFilter == tab
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (selected) RibbonActiveBg else Color.White,
+                                border = BorderStroke(1.dp, if (selected) RibbonActiveBorder else RibbonBorder),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { onSelectRecentFilter(tab) }
+                            ) {
+                                Text(
+                                    text = tab.labelEs,
+                                    color = if (selected) WordBluePrimary else RibbonIconDefault,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(
+                            onClick = onImportDocx,
+                            modifier = Modifier.testTag("explorer_import_docx")
                         ) {
-                            Text(
-                                text = tab.labelEs,
-                                color = if (selected) WordBluePrimary else RibbonIconDefault,
-                                fontSize = 12.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
+                            Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Importar .docx", fontSize = 12.sp)
+                        }
+                        TextButton(onClick = onCreateBlank) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Nuevo")
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedButton(
-                        onClick = onImportDocx,
-                        modifier = Modifier.testTag("explorer_import_docx")
+                        onClick = onBackupLibrary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("explorer_backup_library")
                     ) {
-                        Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Importar .docx", fontSize = 12.sp)
+                        Icon(Icons.Filled.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copia de seguridad", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    TextButton(onClick = onCreateBlank) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Nuevo")
+                    OutlinedButton(
+                        onClick = onRestoreLibrary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("explorer_restore_library")
+                    ) {
+                        Icon(Icons.Filled.SettingsBackupRestore, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Restaurar", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -869,7 +916,9 @@ private fun FeaturedQuickActionsRow(
     onCreateBlank: () -> Unit,
     onOpenTramites: () -> Unit,
     onCreateAcademicDocument: (AcademicFormatStyle) -> Unit,
-    onImportDocx: () -> Unit
+    onImportDocx: () -> Unit,
+    onBackupLibrary: () -> Unit,
+    onRestoreLibrary: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FeaturedBlankBanner(onClick = onCreateBlank)
@@ -953,6 +1002,31 @@ private fun FeaturedQuickActionsRow(
                     )
                 }
             }
+        }
+
+        // Offline Library Backup & Restore Quick Actions
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            QuickFeatureMiniCard(
+                title = "Copia de seguridad",
+                subtitle = "Guardar todos tus docs",
+                icon = Icons.Filled.Backup,
+                accentColor = Color(0xFF1E6B52),
+                testTag = "start_backup_library_button",
+                onClick = onBackupLibrary,
+                modifier = Modifier.weight(1f)
+            )
+            QuickFeatureMiniCard(
+                title = "Restaurar",
+                subtitle = "Recuperar sin sobrescribir",
+                icon = Icons.Filled.SettingsBackupRestore,
+                accentColor = Color(0xFF2B579A),
+                testTag = "start_restore_library_button",
+                onClick = onRestoreLibrary,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
