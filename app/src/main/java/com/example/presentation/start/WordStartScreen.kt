@@ -40,7 +40,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
@@ -225,8 +224,6 @@ fun WordStartScreen(
                                     recentFilter = recentFilter,
                                     onSelectRecentFilter = { recentFilter = it },
                                     onCreateFromTemplate = onCreateFromTemplate,
-                                    onOpenTramites = { activeSection = StartNavSection.TRAMITES },
-                                    onCreateAcademicDocument = onCreateAcademicDocument,
                                     onImportDocx = onImportDocx,
                                     onBackupLibrary = onBackupLibrary,
                                     onRestoreLibrary = onRestoreLibrary,
@@ -248,8 +245,6 @@ fun WordStartScreen(
                                     recentFilter = recentFilter,
                                     onSelectRecentFilter = { recentFilter = it },
                                     onCreateFromTemplate = onCreateFromTemplate,
-                                    onOpenTramites = { activeSection = StartNavSection.TRAMITES },
-                                    onCreateAcademicDocument = onCreateAcademicDocument,
                                     onImportDocx = onImportDocx,
                                     onBackupLibrary = onBackupLibrary,
                                     onRestoreLibrary = onRestoreLibrary,
@@ -442,8 +437,6 @@ private fun TwoPaneTabletHomeDashboard(
     recentFilter: RecentFilterTab,
     onSelectRecentFilter: (RecentFilterTab) -> Unit,
     onCreateFromTemplate: (DocumentTemplateSpec) -> Unit,
-    onOpenTramites: () -> Unit,
-    onCreateAcademicDocument: (AcademicFormatStyle) -> Unit,
     onImportDocx: () -> Unit,
     onBackupLibrary: () -> Unit,
     onRestoreLibrary: () -> Unit,
@@ -474,15 +467,16 @@ private fun TwoPaneTabletHomeDashboard(
             item(span = { GridItemSpan(gridColumns) }) {
                 FeaturedQuickActionsRow(
                     onCreateBlank = { onCreateFromTemplate(blankSpec) },
-                    onOpenTramites = onOpenTramites,
-                    onCreateAcademicDocument = onCreateAcademicDocument,
                     onImportDocx = onImportDocx,
                     onBackupLibrary = onBackupLibrary,
                     onRestoreLibrary = onRestoreLibrary
                 )
             }
             item(span = { GridItemSpan(gridColumns) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = "Plantillas profesionales",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -602,8 +596,6 @@ private fun HomeDashboardContent(
     recentFilter: RecentFilterTab,
     onSelectRecentFilter: (RecentFilterTab) -> Unit,
     onCreateFromTemplate: (DocumentTemplateSpec) -> Unit,
-    onOpenTramites: () -> Unit,
-    onCreateAcademicDocument: (AcademicFormatStyle) -> Unit,
     onImportDocx: () -> Unit,
     onBackupLibrary: () -> Unit,
     onRestoreLibrary: () -> Unit,
@@ -623,12 +615,10 @@ private fun HomeDashboardContent(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Featured Blank Document + Import .docx + Trámites & Academic Quick Actions
+        // Featured Blank Document + Import .docx + Offline Backup & Restore Quick Actions
         item(span = { GridItemSpan(gridColumns) }) {
             FeaturedQuickActionsRow(
                 onCreateBlank = { onCreateFromTemplate(blankSpec) },
-                onOpenTramites = onOpenTramites,
-                onCreateAcademicDocument = onCreateAcademicDocument,
                 onImportDocx = onImportDocx,
                 onBackupLibrary = onBackupLibrary,
                 onRestoreLibrary = onRestoreLibrary
@@ -655,7 +645,10 @@ private fun HomeDashboardContent(
 
         // Template Gallery Header & Category Filter Strip
         item(span = { GridItemSpan(gridColumns) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
                     text = "Plantillas profesionales",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -914,48 +907,12 @@ private fun OpenExplorerContent(
 @Composable
 private fun FeaturedQuickActionsRow(
     onCreateBlank: () -> Unit,
-    onOpenTramites: () -> Unit,
-    onCreateAcademicDocument: (AcademicFormatStyle) -> Unit,
     onImportDocx: () -> Unit,
     onBackupLibrary: () -> Unit,
     onRestoreLibrary: () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FeaturedBlankBanner(onClick = onCreateBlank)
-
-        // Quick-access Academic Formats (APA 7 & Vancouver) + Peruvian Trámites
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            QuickFeatureMiniCard(
-                title = "Trámites",
-                subtitle = "Solicitud, Poder, DJ, CV",
-                icon = Icons.AutoMirrored.Filled.Assignment,
-                accentColor = Color(0xFF0F766E),
-                testTag = "start_quick_tramites",
-                onClick = onOpenTramites,
-                modifier = Modifier.weight(1f)
-            )
-            QuickFeatureMiniCard(
-                title = "APA 7",
-                subtitle = "Carátula, 2,54 cm, citas",
-                icon = Icons.Filled.School,
-                accentColor = Color(0xFF1F497D),
-                testTag = "start_quick_apa7",
-                onClick = { onCreateAcademicDocument(AcademicFormatStyle.APA_7) },
-                modifier = Modifier.weight(1f)
-            )
-            QuickFeatureMiniCard(
-                title = "Vancouver",
-                subtitle = "Citas (1), referencias",
-                icon = Icons.Filled.School,
-                accentColor = Color(0xFF7C3AED),
-                testTag = "start_quick_vancouver",
-                onClick = { onCreateAcademicDocument(AcademicFormatStyle.VANCOUVER) },
-                modifier = Modifier.weight(1f)
-            )
-        }
 
         Surface(
             shape = RoundedCornerShape(10.dp),
