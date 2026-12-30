@@ -559,7 +559,7 @@ fun TableBlockEditor(
                             ) {
                                 Text(
                                     text = if (hasMultiCellRange) {
-                                        "Rango seleccionado: ${activeRange!!.rowCount}×${activeRange.colCount} (${selectedAnchorIds.size} celdas)"
+                                        "Rango seleccionado: ${activeRange.rowCount}×${activeRange.colCount} (${selectedAnchorIds.size} celdas)"
                                     } else {
                                         "Modo selección de rango: toca o arrastra hasta la celda final."
                                     },

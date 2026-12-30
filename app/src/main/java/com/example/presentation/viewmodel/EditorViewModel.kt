@@ -2298,6 +2298,24 @@ class EditorViewModel(
         }
     }
 
+    fun clearTableSelection() {
+        val state = _uiState.value
+        val isTableSelected = state.document.blocks
+            .filterIsInstance<TableBlock>()
+            .any { it.id == state.selection.blockId }
+        if (!isTableSelected) return
+        _uiState.update {
+            it.copy(
+                selection = ActiveSelection(
+                    blockId = null,
+                    cellId = null,
+                    rangeEndCellId = null
+                ),
+                isContextMenuVisible = false
+            )
+        }
+    }
+
     fun selectTableCellRange(blockId: String, anchorCellId: String, endCellId: String) {
         hasPendingTypingFormat = false
         val table = _uiState.value.document.blocks
