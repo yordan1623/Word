@@ -716,7 +716,13 @@ object DocumentPdfExporter {
     private fun loadBundledTypefaces(context: Context): Map<String, Typeface> = mapOf(
         DocumentFonts.CALIBRI to (runCatching { ResourcesCompat.getFont(context, R.font.carlito) }.getOrNull() ?: Typeface.SANS_SERIF),
         DocumentFonts.INTER to (runCatching { ResourcesCompat.getFont(context, R.font.inter) }.getOrNull() ?: Typeface.SANS_SERIF),
-        DocumentFonts.MERRIWEATHER to (runCatching { ResourcesCompat.getFont(context, R.font.merriweather) }.getOrNull() ?: Typeface.SERIF),
+        DocumentFonts.MERRIWEATHER to (runCatching { ResourcesCompat.getFont(context, R.font.georgia) }.getOrNull() ?: Typeface.SERIF),
+        DocumentFonts.ARIAL to (runCatching { ResourcesCompat.getFont(context, R.font.arial_family) }.getOrNull() ?: Typeface.SANS_SERIF),
+        DocumentFonts.ARIAL_NARROW to (runCatching { ResourcesCompat.getFont(context, R.font.arial_narrow_family) }.getOrNull() ?: Typeface.SANS_SERIF),
+        DocumentFonts.ARIAL_BLACK to (runCatching { ResourcesCompat.getFont(context, R.font.arial_black) }.getOrNull() ?: Typeface.SANS_SERIF),
+        DocumentFonts.TIMES to (runCatching { ResourcesCompat.getFont(context, R.font.times_family) }.getOrNull() ?: Typeface.SERIF),
+        DocumentFonts.CAMBRIA_SANS to (runCatching { ResourcesCompat.getFont(context, R.font.cambria_sans_family) }.getOrNull() ?: Typeface.SANS_SERIF),
+        DocumentFonts.DUNE_RISE to (runCatching { ResourcesCompat.getFont(context, R.font.dune_rise) }.getOrNull() ?: Typeface.SANS_SERIF),
         DocumentFonts.LORA to (runCatching { ResourcesCompat.getFont(context, R.font.lora) }.getOrNull() ?: Typeface.SERIF),
         DocumentFonts.MONO to (runCatching { ResourcesCompat.getFont(context, R.font.roboto_mono) }.getOrNull() ?: Typeface.MONOSPACE),
         DocumentFonts.JETBRAINS_MONO to (runCatching { ResourcesCompat.getFont(context, R.font.jetbrains_mono) }.getOrNull() ?: Typeface.MONOSPACE)
