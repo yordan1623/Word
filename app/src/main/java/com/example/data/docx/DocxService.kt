@@ -1918,6 +1918,12 @@ class DocxService(private val context: Context) {
         return when {
             norm.contains("mono") || norm.contains("courier") || norm.contains("consolas") || norm.contains("jetbrains") -> DocumentFonts.MONO
             norm.contains("lora") -> DocumentFonts.LORA
+            norm.contains("cambria sans") -> DocumentFonts.CAMBRIA_SANS
+            norm.contains("dune") -> DocumentFonts.DUNE_RISE
+            norm.contains("times") -> DocumentFonts.TIMES
+            norm.contains("arial narrow") -> DocumentFonts.ARIAL_NARROW
+            norm.contains("arial black") -> DocumentFonts.ARIAL_BLACK
+            norm.contains("arial") -> DocumentFonts.ARIAL
             norm.contains("serif") || norm.contains("times") || norm.contains("georgia") || norm.contains("garamond") || norm.contains("merriweather") -> DocumentFonts.MERRIWEATHER
             norm.contains("inter") || norm.contains("arial") || norm.contains("helvetica") || norm.contains("roboto") -> DocumentFonts.INTER
             else -> DocumentFonts.CALIBRI
