@@ -4,6 +4,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -36,6 +37,42 @@ val JetBrainsMonoFontFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Normal)
 )
 
+val ArialFontFamily = FontFamily(
+    Font(R.font.arial_regular, FontWeight.Normal),
+    Font(R.font.arial_bold, FontWeight.Bold),
+    Font(R.font.arial_italic, FontWeight.Normal, FontStyle.Italic),
+    Font(R.font.arial_bold_italic, FontWeight.Bold, FontStyle.Italic)
+)
+
+val ArialNarrowFontFamily = FontFamily(
+    Font(R.font.arial_narrow_regular, FontWeight.Normal),
+    Font(R.font.arial_narrow_bold, FontWeight.Bold),
+    Font(R.font.arial_narrow_italic, FontWeight.Normal, FontStyle.Italic),
+    Font(R.font.arial_narrow_bold_italic, FontWeight.Bold, FontStyle.Italic)
+)
+
+val TimesFontFamily = FontFamily(
+    Font(R.font.times_regular, FontWeight.Normal),
+    Font(R.font.times_italic, FontWeight.Normal, FontStyle.Italic)
+)
+
+val CambriaSansFontFamily = FontFamily(
+    Font(R.font.cambria_sans_regular, FontWeight.Normal),
+    Font(R.font.cambria_sans_bold, FontWeight.Bold)
+)
+
+val ArialBlackFontFamily = FontFamily(
+    Font(R.font.arial_black, FontWeight.Normal)
+)
+
+val GeorgiaFontFamily = FontFamily(
+    Font(R.font.georgia, FontWeight.Normal)
+)
+
+val DuneRiseFontFamily = FontFamily(
+    Font(R.font.dune_rise, FontWeight.Normal)
+)
+
 enum class FontCategory(val label: String, val shortLabel: String) {
     SANS_SERIF("Sans-serif", "Sans"),
     SERIF("Serif", "Serif"),
@@ -56,6 +93,12 @@ object DocumentFonts {
     const val LORA = "Lora"
     const val MONO = "Consolas"
     const val JETBRAINS_MONO = "JetBrains Mono"
+    const val ARIAL = "Arial"
+    const val ARIAL_NARROW = "Arial Narrow"
+    const val ARIAL_BLACK = "Arial Black"
+    const val TIMES = "Times New Roman"
+    const val CAMBRIA_SANS = "Cambria Sans"
+    const val DUNE_RISE = "Dune Rise"
 
     val catalog: List<DocumentFontSpec> = listOf(
         DocumentFontSpec(
@@ -80,6 +123,42 @@ object DocumentFonts {
             id = LORA,
             displayName = "Lora",
             category = FontCategory.SERIF,
+            sampleText = "AaBb 123"
+        ),
+        DocumentFontSpec(
+            id = ARIAL,
+            displayName = "Arial",
+            category = FontCategory.SANS_SERIF,
+            sampleText = "AaBb 123"
+        ),
+        DocumentFontSpec(
+            id = ARIAL_NARROW,
+            displayName = "Arial Narrow",
+            category = FontCategory.SANS_SERIF,
+            sampleText = "AaBb 123"
+        ),
+        DocumentFontSpec(
+            id = ARIAL_BLACK,
+            displayName = "Arial Black",
+            category = FontCategory.SANS_SERIF,
+            sampleText = "AaBb 123"
+        ),
+        DocumentFontSpec(
+            id = TIMES,
+            displayName = "Times New Roman",
+            category = FontCategory.SERIF,
+            sampleText = "AaBb 123"
+        ),
+        DocumentFontSpec(
+            id = CAMBRIA_SANS,
+            displayName = "Cambria Sans",
+            category = FontCategory.SANS_SERIF,
+            sampleText = "AaBb 123"
+        ),
+        DocumentFontSpec(
+            id = DUNE_RISE,
+            displayName = "Dune Rise",
+            category = FontCategory.SANS_SERIF,
             sampleText = "AaBb 123"
         ),
         DocumentFontSpec(
@@ -112,12 +191,18 @@ object DocumentFonts {
     fun resolve(name: String): FontFamily = when (name) {
         CALIBRI -> CarlitoFontFamily
         INTER -> InterFontFamily
-        MERRIWEATHER -> MerriweatherFontFamily
+        MERRIWEATHER -> GeorgiaFontFamily
+        ARIAL -> ArialFontFamily
+        ARIAL_NARROW -> ArialNarrowFontFamily
+        ARIAL_BLACK -> ArialBlackFontFamily
+        TIMES -> TimesFontFamily
+        CAMBRIA_SANS -> CambriaSansFontFamily
+        DUNE_RISE -> DuneRiseFontFamily
         LORA -> LoraFontFamily
         MONO -> RobotoMonoFontFamily
         JETBRAINS_MONO -> JetBrainsMonoFontFamily
         else -> when {
-            name.equals("serif", ignoreCase = true) -> MerriweatherFontFamily
+            name.equals("serif", ignoreCase = true) -> GeorgiaFontFamily
             name.equals("monospace", ignoreCase = true) -> RobotoMonoFontFamily
             else -> CarlitoFontFamily
         }
