@@ -10,6 +10,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
+import android.graphics.text.LineBreaker
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -845,8 +846,8 @@ object DocumentPdfExporter {
             .setAlignment(alignment)
             .setLineSpacing(0f, paragraph.lineSpacing.coerceIn(0.9f, 2.5f))
             .setIncludePad(false)
-        if (paragraph.alignment == TextAlignment.JUSTIFY && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            staticLayoutBuilder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+        if (paragraph.alignment == TextAlignment.JUSTIFY && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            staticLayoutBuilder.setJustificationMode(LineBreaker.JUSTIFICATION_MODE_INTER_WORD)
         }
         val staticLayout = staticLayoutBuilder.build()
 
@@ -854,7 +855,7 @@ object DocumentPdfExporter {
             layout = staticLayout,
             offsetX = boxStartPt,
             spaceBefore = paragraph.spaceBeforeDp,
-            spaceAfter = paragraph.spaceAfterDp.coerceAtLeast(4f),
+            spaceAfter = paragraph.spaceAfterDp.coerceAtLeast(0f),
             isQuote = paragraph.styleType == ParagraphStyleType.QUOTE,
             quoteAccentColor = quoteAccentColor,
             listMarker = listMarker,
@@ -1215,12 +1216,36 @@ object DocumentPdfExporter {
         contentHeightBudget: Float,
         dpToPt: Float
     ) {
-        val imgW = (image.widthDp * dpToPt).coerceIn(48f, contentWidth)
-        val imgH = (image.heightDp * dpToPt).coerceIn(40f, contentHeightBudget * 0.9f)
-        val slackX = (contentWidth - imgW).coerceAtLeast(0f)
-        val left = contentLeft + (image.offsetXFraction.coerceIn(0f, 1f) * slackX)
-        val maxY = (contentHeightBudget - imgH).coerceAtLeast(0f)
-        val top = contentTop + (image.offsetYDp * dpToPt).coerceIn(0f, maxY)
+        val isBehind = image.wrapMode == ImageWrapMode.BEHIND
+        val fullPageWidth = contentWidth + (contentLeft * 2f)
+        val fullPageHeight = contentHeightBudget + (contentTop * 2f)
+        val maxW = if (isBehind) fullPageWidth else contentWidth
+        val maxH = if (isBehind) fullPageHeight else contentHeightBudget * 0.9f
+
+        var imgW = image.widthDp * dpToPt
+        var imgH = image.heightDp * dpToPt
+        if (imgW > maxW || imgH > maxH) {
+            val scale = minOf(maxW / imgW.coerceAtLeast(1f), maxH / imgH.coerceAtLeast(1f))
+            imgW *= scale
+            imgH *= scale
+        }
+        imgW = imgW.coerceIn(24f, maxW)
+        imgH = imgH.coerceIn(20f, maxH)
+
+        val left = if (isBehind && imgW > contentWidth) {
+            val fullSlackX = (fullPageWidth - imgW).coerceAtLeast(0f)
+            image.offsetXFraction.coerceIn(0f, 1f) * fullSlackX
+        } else {
+            val slackX = (contentWidth - imgW).coerceAtLeast(0f)
+            contentLeft + (image.offsetXFraction.coerceIn(0f, 1f) * slackX)
+        }
+        val minY = if (isBehind) -contentTop else 0f
+        val maxY = if (isBehind) {
+            (fullPageHeight - contentTop - imgH).coerceAtLeast(minY)
+        } else {
+            (contentHeightBudget - imgH).coerceAtLeast(0f)
+        }
+        val top = contentTop + (image.offsetYDp * dpToPt).coerceIn(minY, maxY)
         drawImageRect(
             canvas = canvas,
             image = image,

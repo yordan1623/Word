@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.model.ListStyleType
+import java.util.Locale
 import com.example.domain.model.ParagraphStyleType
 import com.example.domain.model.TextAlignment
 import com.example.domain.model.TextScript
@@ -605,7 +606,7 @@ fun HomeRibbonTab(
 
                     Box {
                         RibbonDropdownField(
-                            text = String.format("%.2f", uiState.activeLineSpacing).removeSuffix("0"),
+                            text = String.format(Locale.US, "%.2f", uiState.activeLineSpacing).removeSuffix("0"),
                             widthDp = 50,
                             testTag = "ribbon_line_spacing",
                             onClick = { showSpacingMenu = true }

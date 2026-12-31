@@ -461,7 +461,22 @@ data class DocumentModel(
     val academicConfig: AcademicDocumentConfig = AcademicDocumentConfig(),
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
-)
+) {
+    /**
+     * Returns true when the document already contains any user-visible content
+     * (non-blank paragraph text, tables, images, dividers, or a table of contents).
+     */
+    fun hasAnyContent(): Boolean = blocks.any { block ->
+        when (block) {
+            is ParagraphBlock -> block.plainText.isNotBlank()
+            is TableBlock -> true
+            is ImageBlock -> true
+            is DividerBlock -> true
+            is TableOfContentsBlock -> true
+            is PageBreakBlock -> false
+        }
+    }
+}
 
 data class DocumentSummary(
     val id: String,

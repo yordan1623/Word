@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Xml
+import com.example.domain.engine.ParagraphLayoutEngine
 import com.example.domain.model.DividerBlock
 import com.example.domain.model.DocumentBlock
 import com.example.domain.model.DocumentModel
@@ -355,7 +356,7 @@ class DocxService(private val context: Context) {
                 is ImageBlock -> {
                     val media = imageRelMap[block.id]
                     if (media != null) {
-                        appendImageParagraphXml(sb, block, media, drawingIdCounter++)
+                        appendImageParagraphXml(sb, block, media, drawingIdCounter++, document.pageSetup)
                     }
                 }
                 is DividerBlock -> {
@@ -625,20 +626,27 @@ class DocxService(private val context: Context) {
         sb: StringBuilder,
         image: ImageBlock,
         media: EmbeddedMediaEntry,
-        drawingId: Int
+        drawingId: Int,
+        pageSetup: PageSetup
     ) {
-        val cx = (image.widthDp * EMUS_PER_DP).toLong().coerceAtLeast(914400L)
-        val cy = (image.heightDp * EMUS_PER_DP).toLong().coerceAtLeast(685800L)
+        val cx = (image.widthDp * EMUS_PER_DP).toLong().coerceAtLeast(304800L)
+        val cy = (image.heightDp * EMUS_PER_DP).toLong().coerceAtLeast(254000L)
         val jc = when (image.alignment) {
             TextAlignment.LEFT -> "left"
             TextAlignment.RIGHT -> "right"
             else -> "center"
         }
+        val blipXml = if (image.opacity < 0.99f) {
+            val amt = (image.opacity.coerceIn(0.08f, 1.0f) * 100000f).roundToInt()
+            """<a:blip r:embed="${media.relId}"><a:alphaModFix amt="$amt"/></a:blip>"""
+        } else {
+            """<a:blip r:embed="${media.relId}"/>"""
+        }
         val picXml = buildString {
             append("""<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">""")
             append("""<pic:pic>""")
             append("""<pic:nvPicPr><pic:cNvPr id="$drawingId" name="Image$drawingId"/><pic:cNvPicPr/></pic:nvPicPr>""")
-            append("""<pic:blipFill><a:blip r:embed="${media.relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>""")
+            append("""<pic:blipFill>$blipXml<a:stretch><a:fillRect/></a:stretch></pic:blipFill>""")
             append("""<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>""")
             append("</pic:pic></a:graphicData></a:graphic>")
         }
@@ -658,12 +666,26 @@ class DocxService(private val context: Context) {
                 ImageWrapMode.TIGHT -> """<wp:wrapTight wrapText="bothSides"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon></wp:wrapTight>"""
                 ImageWrapMode.IN_FRONT, ImageWrapMode.BEHIND, ImageWrapMode.IN_LINE -> "<wp:wrapNone/>"
             }
-            val posX = (image.offsetXFraction * 3600000f).toLong().coerceAtLeast(0L)
-            val posY = (image.offsetYDp * EMUS_PER_DP).toLong().coerceAtLeast(0L)
+            val usableWidthPt = pageSetup.usableWidthPt.coerceAtLeast(180f)
+            val pageWidthPt = pageSetup.effectiveWidthPt.coerceAtLeast(300f)
+            val isPageWideBehind = image.wrapMode == ImageWrapMode.BEHIND && image.widthDp >= usableWidthPt
+            val relH = if (isPageWideBehind) "page" else "margin"
+            val slackH = if (isPageWideBehind) {
+                (pageWidthPt - image.widthDp).coerceAtLeast(0f)
+            } else {
+                (usableWidthPt - image.widthDp).coerceAtLeast(0f)
+            }
+            val posX = (image.offsetXFraction.coerceIn(0f, 1f) * slackH * EMUS_PER_DP).toLong()
+            val relV = if (image.wrapMode == ImageWrapMode.BEHIND && image.offsetYDp < 0f) "page" else "margin"
+            val posY = if (relV == "page") {
+                ((image.offsetYDp + pageSetup.resolvedTopMarginPt) * EMUS_PER_DP).toLong().coerceAtLeast(0L)
+            } else {
+                (image.offsetYDp * EMUS_PER_DP).toLong().coerceAtLeast(0L)
+            }
             sb.append("""<wp:anchor distT="$dist" distB="$dist" distL="$dist" distR="$dist" simplePos="0" relativeHeight="${251658240 + drawingId}" behindDoc="$behindDoc" locked="0" layoutInCell="1" allowOverlap="1">""")
             sb.append("""<wp:simplePos x="0" y="0"/>""")
-            sb.append("""<wp:positionH relativeFrom="margin"><wp:posOffset>$posX</wp:posOffset></wp:positionH>""")
-            sb.append("""<wp:positionV relativeFrom="paragraph"><wp:posOffset>$posY</wp:posOffset></wp:positionV>""")
+            sb.append("""<wp:positionH relativeFrom="$relH"><wp:posOffset>$posX</wp:posOffset></wp:positionH>""")
+            sb.append("""<wp:positionV relativeFrom="$relV"><wp:posOffset>$posY</wp:posOffset></wp:positionV>""")
             sb.append("""<wp:extent cx="$cx" cy="$cy"/>""")
             sb.append(wrapElement)
             sb.append("""<wp:docPr id="$drawingId" name="Picture $drawingId"/>""")
@@ -855,56 +877,50 @@ class DocxService(private val context: Context) {
                 warnings.add("Se detectaron objetos incrustados o macros; se omitieron por seguridad.")
             }
 
-            val relsMap = zipEntries["word/_rels/document.xml.rels"]
+            val relsMap = findZipEntryBytes(zipEntries, "word/_rels/document.xml.rels")
                 ?.let { parseRelationshipsXml(it) }
                 .orEmpty()
-            val numberingMap = zipEntries["word/numbering.xml"]
+            val numberingMap = findZipEntryBytes(zipEntries, "word/numbering.xml")
                 ?.let { parseNumberingXml(it) }
                 .orEmpty()
-            val styleDefaults = zipEntries["word/styles.xml"]
-                ?.let { parseStylesXml(it) }
-                .orEmpty()
+            val themeFonts = findZipEntryBytes(zipEntries, "word/theme/theme1.xml")
+                ?.let { DocxFontMapper.parseThemeFontsXml(it) }
+                ?: DocxThemeFonts()
+            val stylesCatalog = findZipEntryBytes(zipEntries, "word/styles.xml")
+                ?.let { parseStylesXml(it, themeFonts) }
+                ?: DocxStylesCatalog()
 
-            // Extract embedded media images into internal storage so they survive restarts & exports
-            val extractedMediaPaths = mutableMapOf<String, String>()
             val imagesDir = File(context.filesDir, "document_images").apply { mkdirs() }
-            relsMap.forEach { (relId, target) ->
-                val cleanTarget = target
-                    .replace('\\', '/')
-                    .trimStart('/')
-                    .removePrefix("../")
-                val zipMediaKey = if (cleanTarget.startsWith("word/", ignoreCase = true)) {
-                    cleanTarget
-                } else {
-                    "word/$cleanTarget"
-                }
-                val mediaBytes = zipEntries[zipMediaKey]
-                    ?: zipEntries.entries.firstOrNull { it.key.equals(zipMediaKey, ignoreCase = true) }?.value
-                if (mediaBytes != null && mediaBytes.isNotEmpty() && cleanTarget.contains("media/", ignoreCase = true)) {
-                    val ext = cleanTarget.substringAfterLast('.', "png").lowercase(Locale.ROOT)
-                    if (ext in setOf("png", "jpg", "jpeg", "webp", "bmp", "gif")) {
-                        val dest = File(imagesDir, "docx_${UUID.randomUUID()}.$ext")
-                        runCatching {
-                            FileOutputStream(dest).use { it.write(mediaBytes) }
-                            extractedMediaPaths[relId] = dest.absolutePath
-                        }.onFailure {
-                            warnings.add("Una imagen embebida no pudo extraerse correctamente.")
-                        }
-                    } else {
-                        warnings.add("Se omitió una imagen en formato no compatible (.$ext).")
-                    }
-                }
-            }
+            val extractedMediaPaths = extractMediaFromRels(relsMap, zipEntries, imagesDir, warnings)
+
+            // Pre-scan <w:sectPr> so page size & margins are known before resolving floating/behind-text drawings
+            val sectionMeta = extractSectionProperties(documentXmlBytes)
+
+            // Extract behind-text watermark/letterhead images anchored in the default header (if any)
+            val headerBehindImages = extractDefaultHeaderBehindImages(
+                defaultHeaderRelId = sectionMeta.defaultHeaderRelId,
+                docRelsMap = relsMap,
+                zipEntries = zipEntries,
+                imagesDir = imagesDir,
+                pageSetup = sectionMeta.pageSetup,
+                warnings = warnings
+            )
 
             val parsed = parseDocumentXml(
                 xmlBytes = documentXmlBytes,
+                initialPageSetup = sectionMeta.pageSetup,
                 numberingMap = numberingMap,
-                styleDefaults = styleDefaults,
+                stylesCatalog = stylesCatalog,
+                themeFonts = themeFonts,
                 extractedMediaPaths = extractedMediaPaths,
                 warnings = warnings
             )
 
-            val safeBlocks = parsed.blocks.ifEmpty {
+            val combinedBlocks = buildList {
+                addAll(headerBehindImages)
+                addAll(parsed.blocks)
+            }
+            val safeBlocks = combinedBlocks.ifEmpty {
                 listOf(ParagraphBlock(runs = listOf(TextRun("", TextStyleFormat()))))
             }
             val cleanTitle = if (fileTitle.endsWith(".docx", ignoreCase = true)) {
@@ -1021,41 +1037,60 @@ class DocxService(private val context: Context) {
         }
     }
 
-    /** Extracts basic font size / bold / color overrides for named styles in word/styles.xml. */
-    private fun parseStylesXml(bytes: ByteArray): Map<String, TextStyleFormat> {
-        val result = mutableMapOf<String, TextStyleFormat>()
+    private data class ParsedSectionProperties(
+        val pageSetup: PageSetup = PageSetup(),
+        val defaultHeaderRelId: String? = null
+    )
+
+    private fun findZipEntryBytes(zipEntries: Map<String, ByteArray>, path: String): ByteArray? {
+        return zipEntries[path]
+            ?: zipEntries.entries.firstOrNull { it.key.equals(path, ignoreCase = true) }?.value
+    }
+
+    private fun extractMediaFromRels(
+        relsMap: Map<String, String>,
+        zipEntries: Map<String, ByteArray>,
+        imagesDir: File,
+        warnings: MutableList<String>
+    ): Map<String, String> {
+        val extractedMediaPaths = mutableMapOf<String, String>()
+        relsMap.forEach { (relId, target) ->
+            val cleanTarget = target
+                .replace('\\', '/')
+                .trimStart('/')
+                .removePrefix("../")
+            val zipMediaKey = if (cleanTarget.startsWith("word/", ignoreCase = true)) {
+                cleanTarget
+            } else {
+                "word/$cleanTarget"
+            }
+            val mediaBytes = findZipEntryBytes(zipEntries, zipMediaKey)
+            if (mediaBytes != null && mediaBytes.isNotEmpty() && cleanTarget.contains("media/", ignoreCase = true)) {
+                val ext = cleanTarget.substringAfterLast('.', "png").lowercase(Locale.ROOT)
+                if (ext in setOf("png", "jpg", "jpeg", "webp", "bmp", "gif")) {
+                    val dest = File(imagesDir, "docx_${UUID.randomUUID()}.$ext")
+                    runCatching {
+                        FileOutputStream(dest).use { it.write(mediaBytes) }
+                        extractedMediaPaths[relId] = dest.absolutePath
+                    }.onFailure {
+                        warnings.add("Una imagen embebida no pudo extraerse correctamente.")
+                    }
+                } else {
+                    warnings.add("Se omitió una imagen en formato no compatible (.$ext).")
+                }
+            }
+        }
+        return extractedMediaPaths
+    }
+
+    private fun extractSectionProperties(documentXmlBytes: ByteArray): ParsedSectionProperties {
+        var result = ParsedSectionProperties()
         runCatching {
-            val parser = newPullParser(bytes)
-            var currentStyleId: String? = null
-            var inRPr = false
-            var fmt = TextStyleFormat()
+            val parser = newPullParser(documentXmlBytes)
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
-                when (event) {
-                    XmlPullParser.START_TAG -> when (localName(parser.name)) {
-                        "style" -> {
-                            currentStyleId = getWordAttr(parser, "styleId")
-                            fmt = TextStyleFormat()
-                        }
-                        "rPr" -> if (currentStyleId != null) inRPr = true
-                        "b" -> if (inRPr && getWordAttr(parser, "val") != "0") fmt = fmt.copy(isBold = true)
-                        "i" -> if (inRPr && getWordAttr(parser, "val") != "0") fmt = fmt.copy(isItalic = true)
-                        "sz" -> if (inRPr) {
-                            getWordAttr(parser, "val")?.toFloatOrNull()?.let { halfPt ->
-                                fmt = fmt.copy(fontSizePt = (halfPt / 2f).coerceIn(8f, 48f))
-                            }
-                        }
-                        "color" -> if (inRPr) {
-                            parseHexColor(getWordAttr(parser, "val"))?.let { fmt = fmt.copy(textColorArgb = it) }
-                        }
-                    }
-                    XmlPullParser.END_TAG -> when (localName(parser.name)) {
-                        "rPr" -> inRPr = false
-                        "style" -> {
-                            currentStyleId?.let { result[it] = fmt }
-                            currentStyleId = null
-                        }
-                    }
+                if (event == XmlPullParser.START_TAG && localName(parser.name) == "sectPr") {
+                    result = parseSectionPropertiesElement(parser)
                 }
                 event = parser.next()
             }
@@ -1063,15 +1098,372 @@ class DocxService(private val context: Context) {
         return result
     }
 
+    private fun extractDefaultHeaderBehindImages(
+        defaultHeaderRelId: String?,
+        docRelsMap: Map<String, String>,
+        zipEntries: Map<String, ByteArray>,
+        imagesDir: File,
+        pageSetup: PageSetup,
+        warnings: MutableList<String>
+    ): List<ImageBlock> {
+        if (defaultHeaderRelId.isNullOrBlank()) return emptyList()
+        val headerTarget = docRelsMap[defaultHeaderRelId] ?: return emptyList()
+        val cleanHeaderTarget = headerTarget.replace('\\', '/').trimStart('/').removePrefix("../")
+        val headerZipPath = if (cleanHeaderTarget.startsWith("word/", ignoreCase = true)) {
+            cleanHeaderTarget
+        } else {
+            "word/$cleanHeaderTarget"
+        }
+        val headerBytes = findZipEntryBytes(zipEntries, headerZipPath) ?: return emptyList()
+        val headerFileName = headerZipPath.substringAfterLast('/')
+        val headerRelsPath = "word/_rels/$headerFileName.rels"
+        val headerRelsMap = findZipEntryBytes(zipEntries, headerRelsPath)
+            ?.let { parseRelationshipsXml(it) }
+            .orEmpty()
+        if (headerRelsMap.isEmpty()) return emptyList()
+
+        val headerMedia = extractMediaFromRels(headerRelsMap, zipEntries, imagesDir, warnings)
+        if (headerMedia.isEmpty()) return emptyList()
+
+        val behindImages = mutableListOf<ImageBlock>()
+        runCatching {
+            val parser = newPullParser(headerBytes)
+            var event = parser.eventType
+            var mcFallbackDepth = 0
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG) {
+                    val tag = localName(parser.name)
+                    if (tag == "Fallback") {
+                        mcFallbackDepth++
+                    } else if (mcFallbackDepth == 0 && tag == "drawing") {
+                        val anchor = parseDrawingElement(
+                            parser = parser,
+                            extractedMediaPaths = headerMedia,
+                            paragraphAlignment = TextAlignment.CENTER,
+                            anchorParagraphYOnPagePt = 0f
+                        )
+                        if (anchor != null && anchor.wrapMode == ImageWrapMode.BEHIND) {
+                            behindImages.add(buildImportedImageBlock(anchor, pageSetup))
+                        }
+                    }
+                } else if (event == XmlPullParser.END_TAG && localName(parser.name) == "Fallback" && mcFallbackDepth > 0) {
+                    mcFallbackDepth--
+                }
+                event = parser.next()
+            }
+        }
+        return behindImages
+    }
+
+    /**
+     * Parses `word/styles.xml` including `<w:docDefaults>`, `<w:basedOn>` inheritance,
+     * paragraph properties (alignment, spacing, indents, numbering), and run properties
+     * (fonts including theme references, size, bold/italic/underline/strike, color).
+     */
+    private fun parseStylesXml(bytes: ByteArray, themeFonts: DocxThemeFonts): DocxStylesCatalog {
+        var docDefaultPPr = PartialParagraphStyle()
+        var docDefaultRPr = PartialRunStyle()
+        val stylesMap = mutableMapOf<String, DocxStyleDefinition>()
+        var defaultParagraphStyleId: String? = null
+
+        runCatching {
+            val parser = newPullParser(bytes)
+            var inDocDefaults = false
+            var inPPrDefault = false
+            var inRPrDefault = false
+
+            var currentStyleId: String? = null
+            var currentStyleType: String? = null
+            var currentStyleDefault = false
+            var currentBasedOn: String? = null
+            var currentPPr = PartialParagraphStyle()
+            var currentRPr = PartialRunStyle()
+
+            var inPPr = false
+            var inNumPr = false
+            var inRPr = false
+
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> when (localName(parser.name)) {
+                        "docDefaults" -> inDocDefaults = true
+                        "pPrDefault" -> if (inDocDefaults) inPPrDefault = true
+                        "rPrDefault" -> if (inDocDefaults) inRPrDefault = true
+                        "style" -> {
+                            currentStyleId = getWordAttr(parser, "styleId")
+                            currentStyleType = getWordAttr(parser, "type")
+                            val defAttr = getWordAttr(parser, "default")
+                            currentStyleDefault = defAttr == "1" || defAttr.equals("true", ignoreCase = true)
+                            currentBasedOn = null
+                            currentPPr = PartialParagraphStyle()
+                            currentRPr = PartialRunStyle()
+                        }
+                        "basedOn" -> if (currentStyleId != null && !inPPr && !inRPr) {
+                            currentBasedOn = getWordAttr(parser, "val")
+                        }
+                        "pPr" -> if (inPPrDefault || currentStyleId != null) inPPr = true
+                        "numPr" -> if (inPPr) inNumPr = true
+                        "rPr" -> if (inRPrDefault || (currentStyleId != null && !inPPr)) inRPr = true
+                        "jc" -> if (inPPr) {
+                            val align = parseWordAlignment(getWordAttr(parser, "val"))
+                            if (align != null) {
+                                if (inPPrDefault) docDefaultPPr = docDefaultPPr.copy(alignment = align)
+                                else if (currentStyleId != null) currentPPr = currentPPr.copy(alignment = align)
+                            }
+                        }
+                        "spacing" -> if (inPPr && !inRPr) {
+                            if (inPPrDefault) {
+                                docDefaultPPr = applyWordSpacingAttrs(parser, docDefaultPPr)
+                            } else if (currentStyleId != null) {
+                                currentPPr = applyWordSpacingAttrs(parser, currentPPr)
+                            }
+                        }
+                        "ind" -> if (inPPr) {
+                            if (inPPrDefault) {
+                                docDefaultPPr = applyWordIndentAttrs(parser, docDefaultPPr)
+                            } else if (currentStyleId != null) {
+                                currentPPr = applyWordIndentAttrs(parser, currentPPr)
+                            }
+                        }
+                        "ilvl" -> if (inNumPr) {
+                            val ilvl = getWordAttr(parser, "val")?.toIntOrNull()?.coerceIn(0, 4)
+                            if (ilvl != null && currentStyleId != null) {
+                                currentPPr = currentPPr.copy(ilvl = ilvl)
+                            }
+                        }
+                        "numId" -> if (inNumPr) {
+                            val numId = getWordAttr(parser, "val")
+                            if (numId != null && currentStyleId != null) {
+                                currentPPr = currentPPr.copy(numId = numId)
+                            }
+                        }
+                        "rFonts" -> if (inRPr) {
+                            val mapped = resolveWordRunFont(parser, themeFonts)
+                            if (mapped != null) {
+                                if (inRPrDefault) docDefaultRPr = docDefaultRPr.copy(fontFamily = mapped)
+                                else if (currentStyleId != null) currentRPr = currentRPr.copy(fontFamily = mapped)
+                            }
+                        }
+                        "b" -> if (inRPr) {
+                            val v = getWordAttr(parser, "val")
+                            val bold = v != "0" && !v.equals("false", ignoreCase = true)
+                            if (inRPrDefault) docDefaultRPr = docDefaultRPr.copy(isBold = bold)
+                            else if (currentStyleId != null) currentRPr = currentRPr.copy(isBold = bold)
+                        }
+                        "i" -> if (inRPr) {
+                            val v = getWordAttr(parser, "val")
+                            val italic = v != "0" && !v.equals("false", ignoreCase = true)
+                            if (inRPrDefault) docDefaultRPr = docDefaultRPr.copy(isItalic = italic)
+                            else if (currentStyleId != null) currentRPr = currentRPr.copy(isItalic = italic)
+                        }
+                        "u" -> if (inRPr) {
+                            val v = getWordAttr(parser, "val")
+                            val underline = v != "none"
+                            if (inRPrDefault) docDefaultRPr = docDefaultRPr.copy(isUnderline = underline)
+                            else if (currentStyleId != null) currentRPr = currentRPr.copy(isUnderline = underline)
+                        }
+                        "strike", "dstrike" -> if (inRPr) {
+                            val v = getWordAttr(parser, "val")
+                            val strike = v != "0" && !v.equals("false", ignoreCase = true)
+                            if (inRPrDefault) docDefaultRPr = docDefaultRPr.copy(isStrikethrough = strike)
+                            else if (currentStyleId != null) currentRPr = currentRPr.copy(isStrikethrough = strike)
+                        }
+                        "sz" -> if (inRPr) {
+                            getWordAttr(parser, "val")?.toFloatOrNull()?.let { halfPt ->
+                                val sizePt = (halfPt / 2f).coerceIn(6f, 72f)
+                                if (inRPrDefault) docDefaultRPr = docDefaultRPr.copy(fontSizePt = sizePt)
+                                else if (currentStyleId != null) currentRPr = currentRPr.copy(fontSizePt = sizePt)
+                            }
+                        }
+                        "color" -> if (inRPr) {
+                            parseHexColor(getWordAttr(parser, "val"))?.let { colorArgb ->
+                                if (inRPrDefault) docDefaultRPr = docDefaultRPr.copy(textColorArgb = colorArgb)
+                                else if (currentStyleId != null) currentRPr = currentRPr.copy(textColorArgb = colorArgb)
+                            }
+                        }
+                    }
+                    XmlPullParser.END_TAG -> when (localName(parser.name)) {
+                        "docDefaults" -> {
+                            inDocDefaults = false
+                            inPPrDefault = false
+                            inRPrDefault = false
+                        }
+                        "pPrDefault" -> inPPrDefault = false
+                        "rPrDefault" -> inRPrDefault = false
+                        "numPr" -> inNumPr = false
+                        "pPr" -> inPPr = false
+                        "rPr" -> inRPr = false
+                        "style" -> {
+                            val sId = currentStyleId
+                            if (!sId.isNullOrBlank()) {
+                                stylesMap[sId] = DocxStyleDefinition(
+                                    styleId = sId,
+                                    type = currentStyleType,
+                                    isDefault = currentStyleDefault,
+                                    basedOn = currentBasedOn,
+                                    paragraphStyle = currentPPr,
+                                    runStyle = currentRPr
+                                )
+                                if (currentStyleDefault &&
+                                    (currentStyleType == null || currentStyleType.equals("paragraph", ignoreCase = true))
+                                ) {
+                                    defaultParagraphStyleId = sId
+                                }
+                            }
+                            currentStyleId = null
+                            currentStyleType = null
+                            currentStyleDefault = false
+                            currentBasedOn = null
+                        }
+                    }
+                }
+                event = parser.next()
+            }
+        }
+
+        if (defaultParagraphStyleId == null) {
+            defaultParagraphStyleId = stylesMap.keys.firstOrNull { it.equals("Normal", ignoreCase = true) }
+        }
+        return DocxStylesCatalog(
+            docDefaultParagraph = docDefaultPPr,
+            docDefaultRun = docDefaultRPr,
+            defaultParagraphStyleId = defaultParagraphStyleId,
+            styles = stylesMap
+        )
+    }
+
+    private fun parseWordAlignment(raw: String?): TextAlignment? = when (raw?.lowercase(Locale.ROOT)?.trim()) {
+        "left", "start" -> TextAlignment.LEFT
+        "center" -> TextAlignment.CENTER
+        "right", "end" -> TextAlignment.RIGHT
+        "both", "distribute" -> TextAlignment.JUSTIFY
+        else -> null
+    }
+
+    private fun applyWordSpacingAttrs(
+        parser: XmlPullParser,
+        base: PartialParagraphStyle
+    ): PartialParagraphStyle {
+        var result = base
+        getWordAttr(parser, "before")?.toFloatOrNull()?.let {
+            result = result.copy(spaceBeforeDp = (it / TWIPS_PER_PT).coerceIn(0f, 120f))
+        } ?: getWordAttr(parser, "beforeLines")?.toFloatOrNull()?.let {
+            result = result.copy(spaceBeforeDp = ((it / 100f) * 14f).coerceIn(0f, 120f))
+        } ?: getWordAttr(parser, "beforeAutospacing")?.let { autoVal ->
+            if (autoVal == "1" || autoVal.equals("true", ignoreCase = true)) {
+                result = result.copy(spaceBeforeDp = 6f)
+            } else if (autoVal == "0" || autoVal.equals("false", ignoreCase = true)) {
+                result = result.copy(spaceBeforeDp = 0f)
+            }
+        }
+
+        getWordAttr(parser, "after")?.toFloatOrNull()?.let {
+            result = result.copy(spaceAfterDp = (it / TWIPS_PER_PT).coerceIn(0f, 120f))
+        } ?: getWordAttr(parser, "afterLines")?.toFloatOrNull()?.let {
+            result = result.copy(spaceAfterDp = ((it / 100f) * 14f).coerceIn(0f, 120f))
+        } ?: getWordAttr(parser, "afterAutospacing")?.let { autoVal ->
+            if (autoVal == "1" || autoVal.equals("true", ignoreCase = true)) {
+                result = result.copy(spaceAfterDp = 6f)
+            } else if (autoVal == "0" || autoVal.equals("false", ignoreCase = true)) {
+                result = result.copy(spaceAfterDp = 0f)
+            }
+        }
+
+        val lineVal = getWordAttr(parser, "line")?.toFloatOrNull()
+        val lineRule = getWordAttr(parser, "lineRule")?.lowercase(Locale.ROOT)
+        if (lineVal != null && lineVal > 0f) {
+            if (lineRule == "exact" || lineRule == "atleast") {
+                result = result.copy(
+                    lineSpacing = null,
+                    lineSpacingExactPt = (lineVal / TWIPS_PER_PT).coerceIn(8f, 72f)
+                )
+            } else {
+                result = result.copy(
+                    lineSpacing = (lineVal / 240f).coerceIn(0.85f, 3.0f),
+                    lineSpacingExactPt = null
+                )
+            }
+        }
+        return result
+    }
+
+    private fun applyWordIndentAttrs(
+        parser: XmlPullParser,
+        base: PartialParagraphStyle
+    ): PartialParagraphStyle {
+        var result = base
+        val leftTwips = getWordAttr(parser, "left")?.toFloatOrNull()
+            ?: getWordAttr(parser, "start")?.toFloatOrNull()
+        if (leftTwips != null) {
+            result = result.copy(leftIndentDp = (leftTwips / TWIPS_PER_PT).coerceIn(0f, 240f))
+        } else {
+            val leftChars = getWordAttr(parser, "leftChars")?.toFloatOrNull()
+                ?: getWordAttr(parser, "startChars")?.toFloatOrNull()
+            if (leftChars != null) {
+                result = result.copy(leftIndentDp = ((leftChars / 100f) * 6f).coerceIn(0f, 240f))
+            }
+        }
+
+        val rightTwips = getWordAttr(parser, "right")?.toFloatOrNull()
+            ?: getWordAttr(parser, "end")?.toFloatOrNull()
+        if (rightTwips != null) {
+            result = result.copy(rightIndentDp = (rightTwips / TWIPS_PER_PT).coerceIn(0f, 240f))
+        } else {
+            val rightChars = getWordAttr(parser, "rightChars")?.toFloatOrNull()
+                ?: getWordAttr(parser, "endChars")?.toFloatOrNull()
+            if (rightChars != null) {
+                result = result.copy(rightIndentDp = ((rightChars / 100f) * 6f).coerceIn(0f, 240f))
+            }
+        }
+
+        val firstLineTwips = getWordAttr(parser, "firstLine")?.toFloatOrNull()
+        val hangingTwips = getWordAttr(parser, "hanging")?.toFloatOrNull()
+        when {
+            hangingTwips != null -> {
+                result = result.copy(firstLineIndentDp = -(hangingTwips / TWIPS_PER_PT).coerceIn(0f, 120f))
+            }
+            firstLineTwips != null -> {
+                result = result.copy(firstLineIndentDp = (firstLineTwips / TWIPS_PER_PT).coerceIn(-120f, 140f))
+            }
+            else -> {
+                val hangingChars = getWordAttr(parser, "hangingChars")?.toFloatOrNull()
+                val firstLineChars = getWordAttr(parser, "firstLineChars")?.toFloatOrNull()
+                if (hangingChars != null) {
+                    result = result.copy(firstLineIndentDp = -((hangingChars / 100f) * 6f).coerceIn(0f, 120f))
+                } else if (firstLineChars != null) {
+                    result = result.copy(firstLineIndentDp = ((firstLineChars / 100f) * 6f).coerceIn(-120f, 140f))
+                }
+            }
+        }
+        return result
+    }
+
+    private fun resolveWordRunFont(parser: XmlPullParser, themeFonts: DocxThemeFonts): String? {
+        return DocxFontMapper.resolveImportedFont(
+            ascii = getWordAttr(parser, "ascii"),
+            hAnsi = getWordAttr(parser, "hAnsi"),
+            cs = getWordAttr(parser, "cs"),
+            eastAsia = getWordAttr(parser, "eastAsia"),
+            asciiTheme = getWordAttr(parser, "asciiTheme"),
+            hAnsiTheme = getWordAttr(parser, "hAnsiTheme"),
+            themeFonts = themeFonts
+        )
+    }
+
     private fun parseDocumentXml(
         xmlBytes: ByteArray,
+        initialPageSetup: PageSetup,
         numberingMap: Map<Pair<String, Int>, ListStyleType>,
-        styleDefaults: Map<String, TextStyleFormat>,
+        stylesCatalog: DocxStylesCatalog,
+        themeFonts: DocxThemeFonts,
         extractedMediaPaths: Map<String, String>,
         warnings: MutableList<String>
     ): ParsedDocxBody {
         val blocks = mutableListOf<DocumentBlock>()
-        var pageSetup = PageSetup()
+        var pageSetup = initialPageSetup
+        var runningPageYDp = 0f
+        val pageUsableHeightPt = pageSetup.usableHeightPt.coerceAtLeast(220f)
         val parser = newPullParser(xmlBytes)
 
         var event = parser.eventType
@@ -1085,21 +1477,54 @@ class DocxService(private val context: Context) {
                             "p" -> {
                                 val parsedBlocks = parseParagraphElement(
                                     parser = parser,
+                                    pageSetup = pageSetup,
+                                    anchorParagraphYOnPagePt = runningPageYDp,
                                     numberingMap = numberingMap,
-                                    styleDefaults = styleDefaults,
+                                    stylesCatalog = stylesCatalog,
+                                    themeFonts = themeFonts,
                                     extractedMediaPaths = extractedMediaPaths,
                                     warnings = warnings
                                 )
-                                blocks.addAll(parsedBlocks)
+                                parsedBlocks.forEach { blk ->
+                                    blocks.add(blk)
+                                    when (blk) {
+                                        is ParagraphBlock -> {
+                                            val metrics = ParagraphLayoutEngine.resolveLayout(
+                                                paragraph = blk,
+                                                pageWidth = pageSetup.effectiveWidthPt,
+                                                leftMargin = pageSetup.resolvedLeftMarginPt,
+                                                rightMargin = pageSetup.resolvedRightMarginPt
+                                            )
+                                            runningPageYDp += ParagraphLayoutEngine.estimateParagraphHeightDp(blk, metrics)
+                                            if (runningPageYDp > pageUsableHeightPt) {
+                                                runningPageYDp %= pageUsableHeightPt
+                                            }
+                                        }
+                                        is ImageBlock -> if (!blk.wrapMode.isFloating) {
+                                            runningPageYDp += blk.heightDp + 16f
+                                            if (runningPageYDp > pageUsableHeightPt) {
+                                                runningPageYDp %= pageUsableHeightPt
+                                            }
+                                        }
+                                        is DividerBlock -> runningPageYDp += 22f
+                                        is PageBreakBlock -> runningPageYDp = 0f
+                                        else -> Unit
+                                    }
+                                }
                             }
                             "tbl" -> {
-                                parseTableElement(parser, warnings)?.let { blocks.add(it) }
+                                parseTableElement(parser, warnings)?.let { table ->
+                                    blocks.add(table)
+                                    runningPageYDp += (table.rows.size * 34f) + 28f
+                                    if (runningPageYDp > pageUsableHeightPt) {
+                                        runningPageYDp %= pageUsableHeightPt
+                                    }
+                                }
                             }
                             "sectPr" -> {
-                                pageSetup = parseSectionPropertiesElement(parser)
+                                pageSetup = parseSectionPropertiesElement(parser).pageSetup
                             }
                             "sdt" -> {
-                                // Structured document tag (TOC / cover blocks): keep traversing inner children gracefully
                                 warnings.add("Algunos bloques avanzados (controles de contenido) se cargaron en modo simplificado.")
                             }
                         }
@@ -1113,10 +1538,173 @@ class DocxService(private val context: Context) {
         return ParsedDocxBody(blocks = blocks, pageSetup = pageSetup)
     }
 
+    private fun parseDrawingElement(
+        parser: XmlPullParser,
+        extractedMediaPaths: Map<String, String>,
+        paragraphAlignment: TextAlignment,
+        anchorParagraphYOnPagePt: Float
+    ): PendingDrawingAnchor? {
+        var embedRelId: String? = null
+        var cxEmu = 0L
+        var cyEmu = 0L
+        var wrapMode = ImageWrapMode.IN_LINE
+        var behindDoc = false
+        var wrapMarginDp = 12f
+        var opacity = 1.0f
+
+        var relativeFromH = "margin"
+        var posOffsetHEmu: Long? = null
+        var alignH: String? = null
+        var pctPosHThousandths: Int? = null
+
+        var relativeFromV = "paragraph"
+        var posOffsetVEmu: Long? = null
+        var alignV: String? = null
+        var pctPosVThousandths: Int? = null
+
+        var simplePos = false
+        var simplePosXEmu: Long? = null
+        var simplePosYEmu: Long? = null
+
+        var inPositionH = false
+        var inPositionV = false
+        var inBlip = false
+
+        val startDepth = parser.depth
+        var event = parser.next()
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.END_TAG && localName(parser.name) == "drawing" && parser.depth == startDepth) {
+                break
+            }
+            when (event) {
+                XmlPullParser.START_TAG -> when (localName(parser.name)) {
+                    "inline" -> {
+                        wrapMode = ImageWrapMode.IN_LINE
+                        behindDoc = false
+                    }
+                    "anchor" -> {
+                        val behindAttr = parser.getAttributeValue(null, "behindDoc")
+                        behindDoc = behindAttr == "1" || behindAttr.equals("true", ignoreCase = true)
+                        wrapMode = if (behindDoc) ImageWrapMode.BEHIND else ImageWrapMode.IN_FRONT
+                        val simpleAttr = parser.getAttributeValue(null, "simplePos")
+                        simplePos = simpleAttr == "1" || simpleAttr.equals("true", ignoreCase = true)
+                        val distEmu = parser.getAttributeValue(null, "distT")?.toLongOrNull()
+                            ?: parser.getAttributeValue(null, "distL")?.toLongOrNull()
+                            ?: parser.getAttributeValue(null, "distR")?.toLongOrNull()
+                            ?: parser.getAttributeValue(null, "distB")?.toLongOrNull()
+                        if (distEmu != null) {
+                            wrapMarginDp = (distEmu.toFloat() / EMUS_PER_DP.toFloat()).coerceIn(0f, 36f)
+                        }
+                    }
+                    "simplePos" -> {
+                        simplePosXEmu = parser.getAttributeValue(null, "x")?.toLongOrNull()
+                        simplePosYEmu = parser.getAttributeValue(null, "y")?.toLongOrNull()
+                    }
+                    "positionH" -> {
+                        inPositionH = true
+                        parser.getAttributeValue(null, "relativeFrom")?.takeIf { it.isNotBlank() }?.let {
+                            relativeFromH = it
+                        }
+                    }
+                    "positionV" -> {
+                        inPositionV = true
+                        parser.getAttributeValue(null, "relativeFrom")?.takeIf { it.isNotBlank() }?.let {
+                            relativeFromV = it
+                        }
+                    }
+                    "posOffset" -> {
+                        val rawOffset = runCatching { parser.nextText().trim().toLongOrNull() }.getOrNull()
+                        if (rawOffset != null) {
+                            if (inPositionH) posOffsetHEmu = rawOffset
+                            else if (inPositionV) posOffsetVEmu = rawOffset
+                        }
+                    }
+                    "align" -> {
+                        val rawAlign = runCatching { parser.nextText().trim() }.getOrNull()?.takeIf { it.isNotBlank() }
+                        if (rawAlign != null) {
+                            if (inPositionH) alignH = rawAlign
+                            else if (inPositionV) alignV = rawAlign
+                        }
+                    }
+                    "pctPosHOffset" -> {
+                        pctPosHThousandths = runCatching { parser.nextText().trim().toIntOrNull() }.getOrNull()
+                    }
+                    "pctPosVOffset" -> {
+                        pctPosVThousandths = runCatching { parser.nextText().trim().toIntOrNull() }.getOrNull()
+                    }
+                    "wrapSquare", "wrapTopAndBottom" -> {
+                        wrapMode = if (behindDoc) ImageWrapMode.BEHIND else ImageWrapMode.SQUARE
+                    }
+                    "wrapTight", "wrapThrough" -> {
+                        wrapMode = if (behindDoc) ImageWrapMode.BEHIND else ImageWrapMode.TIGHT
+                    }
+                    "wrapNone" -> {
+                        wrapMode = if (behindDoc) ImageWrapMode.BEHIND else ImageWrapMode.IN_FRONT
+                    }
+                    "extent" -> if (cxEmu == 0L) {
+                        cxEmu = parser.getAttributeValue(null, "cx")?.toLongOrNull() ?: 0L
+                        cyEmu = parser.getAttributeValue(null, "cy")?.toLongOrNull() ?: 0L
+                    }
+                    "ext" -> if (cxEmu == 0L) {
+                        cxEmu = parser.getAttributeValue(null, "cx")?.toLongOrNull() ?: 0L
+                        cyEmu = parser.getAttributeValue(null, "cy")?.toLongOrNull() ?: 0L
+                    }
+                    "blip" -> {
+                        inBlip = true
+                        embedRelId = parser.getAttributeValue(NS_R, "embed")
+                            ?: parser.getAttributeValue(null, "r:embed")
+                            ?: (0 until parser.attributeCount).firstOrNull {
+                                localName(parser.getAttributeName(it)) == "embed"
+                            }?.let { parser.getAttributeValue(it) }
+                    }
+                    "alphaModFix" -> if (inBlip) {
+                        val amt = parser.getAttributeValue(null, "amt")?.toFloatOrNull()
+                        if (amt != null && amt > 0f) {
+                            opacity = (amt / 100000f).coerceIn(0.08f, 1.0f)
+                        }
+                    }
+                }
+                XmlPullParser.END_TAG -> when (localName(parser.name)) {
+                    "positionH" -> inPositionH = false
+                    "positionV" -> inPositionV = false
+                    "blip" -> inBlip = false
+                }
+            }
+            event = parser.next()
+        }
+
+        val localPath = embedRelId?.let { extractedMediaPaths[it] } ?: return null
+        return PendingDrawingAnchor(
+            localPath = localPath,
+            cxEmu = cxEmu,
+            cyEmu = cyEmu,
+            wrapMode = wrapMode,
+            behindDoc = behindDoc,
+            wrapMarginDp = wrapMarginDp,
+            opacity = opacity,
+            paragraphAlignment = paragraphAlignment,
+            relativeFromH = relativeFromH,
+            posOffsetHEmu = posOffsetHEmu,
+            alignH = alignH,
+            pctPosHThousandths = pctPosHThousandths,
+            relativeFromV = relativeFromV,
+            posOffsetVEmu = posOffsetVEmu,
+            alignV = alignV,
+            pctPosVThousandths = pctPosVThousandths,
+            simplePos = simplePos,
+            simplePosXEmu = simplePosXEmu,
+            simplePosYEmu = simplePosYEmu,
+            anchorParagraphYOnPagePt = anchorParagraphYOnPagePt
+        )
+    }
+
     private fun parseParagraphElement(
         parser: XmlPullParser,
+        pageSetup: PageSetup,
+        anchorParagraphYOnPagePt: Float,
         numberingMap: Map<Pair<String, Int>, ListStyleType>,
-        styleDefaults: Map<String, TextStyleFormat>,
+        stylesCatalog: DocxStylesCatalog,
+        themeFonts: DocxThemeFonts,
         extractedMediaPaths: Map<String, String>,
         warnings: MutableList<String>
     ): List<DocumentBlock> {
@@ -1124,38 +1712,34 @@ class DocxService(private val context: Context) {
         val runs = mutableListOf<TextRun>()
         var styleType = ParagraphStyleType.NORMAL
         var styleId: String? = null
-        var alignment = TextAlignment.LEFT
-        var listType = ListStyleType.NONE
-        var parsedNumId: String? = null
-        var indentLevel = 0
-        var leftIndentDp = 0f
-        var rightIndentDp = 0f
-        var firstLineIndentDp = 0f
-        var spaceBeforeDp = 4f
-        var spaceAfterDp = 6f
-        var lineSpacing = 1.15f
+        var directPPr = PartialParagraphStyle()
+        var paragraphMarkRunStyle = PartialRunStyle()
         var isDivider = false
         var hasPageBreak = false
 
         var inPPr = false
+        var inPBdr = false
         var inNumPr = false
+        var inPPrRPr = false
         var inRun = false
-        var inRPr = false
+        var inRunRPr = false
+        var mcFallbackDepth = 0
+        var baseRunFormatCache: TextStyleFormat? = null
         var currentRunFmt = TextStyleFormat()
         val currentRunText = StringBuilder()
 
-        // Drawing tracking inside a run
-        var inDrawing = false
-        var drawingEmbedRelId: String? = null
-        var drawingCxEmu = 0L
-        var drawingCyEmu = 0L
-        var drawingWrapMode = ImageWrapMode.IN_LINE
-        var drawingBehindDoc = false
-        var drawingWrapMarginDp = 12f
-        var drawingOffsetXFraction = 0.08f
-        var drawingOffsetYDp = 24f
-        var inPositionH = false
-        var inPositionV = false
+        fun resolveBaseRunFormat(): TextStyleFormat {
+            baseRunFormatCache?.let { return it }
+            val inheritedRun = stylesCatalog.resolveRunStyle(styleId)
+            val resolved = paragraphMarkRunStyle.applyTo(defaultFormatForStyle(styleType, inheritedRun))
+            baseRunFormatCache = resolved
+            return resolved
+        }
+
+        fun resolveCurrentAlignment(): TextAlignment {
+            val inherited = stylesCatalog.resolveParagraphStyle(styleId)
+            return directPPr.alignment ?: inherited.alignment ?: TextAlignment.LEFT
+        }
 
         val startDepth = parser.depth
         var event = parser.next()
@@ -1166,115 +1750,141 @@ class DocxService(private val context: Context) {
             when (event) {
                 XmlPullParser.START_TAG -> {
                     val tag = localName(parser.name)
+                    if (tag == "Fallback") {
+                        mcFallbackDepth++
+                        event = parser.next()
+                        continue
+                    }
+                    if (mcFallbackDepth > 0) {
+                        event = parser.next()
+                        continue
+                    }
                     when (tag) {
                         "pPr" -> inPPr = true
-                        "numPr" -> if (inPPr) {
-                            inNumPr = true
-                            parsedNumId = null
-                        }
+                        "pBdr" -> if (inPPr) inPBdr = true
+                        "numPr" -> if (inPPr) inNumPr = true
                         "pStyle" -> if (inPPr) {
                             val raw = getWordAttr(parser, "val").orEmpty()
                             styleId = raw
                             styleType = mapWordStyleId(raw)
+                            baseRunFormatCache = null
                         }
                         "jc" -> if (inPPr) {
-                            alignment = when (getWordAttr(parser, "val")?.lowercase(Locale.ROOT)) {
-                                "center" -> TextAlignment.CENTER
-                                "right", "end" -> TextAlignment.RIGHT
-                                "both", "distribute" -> TextAlignment.JUSTIFY
-                                else -> TextAlignment.LEFT
+                            parseWordAlignment(getWordAttr(parser, "val"))?.let { align ->
+                                directPPr = directPPr.copy(alignment = align)
                             }
                         }
                         "ilvl" -> if (inNumPr) {
-                            indentLevel = getWordAttr(parser, "val")?.toIntOrNull()?.coerceIn(0, 4) ?: 0
+                            val ilvl = getWordAttr(parser, "val")?.toIntOrNull()?.coerceIn(0, 4) ?: 0
+                            directPPr = directPPr.copy(ilvl = ilvl)
                         }
                         "numId" -> if (inNumPr) {
-                            val nId = getWordAttr(parser, "val")
-                            if (nId != null && nId != "0") {
-                                parsedNumId = nId
+                            getWordAttr(parser, "val")?.let { nId ->
+                                directPPr = directPPr.copy(numId = nId)
                             }
                         }
-                        "spacing" -> if (inPPr && !inRPr) {
-                            getWordAttr(parser, "before")?.toFloatOrNull()?.let {
-                                spaceBeforeDp = (it / TWIPS_PER_PT).coerceIn(0f, 36f)
-                            }
-                            getWordAttr(parser, "after")?.toFloatOrNull()?.let {
-                                spaceAfterDp = (it / TWIPS_PER_PT).coerceIn(0f, 36f)
-                            }
-                            getWordAttr(parser, "line")?.toFloatOrNull()?.let {
-                                if (it >= 180f) lineSpacing = (it / 240f).coerceIn(1.0f, 2.5f)
-                            }
-                        } else if (inRPr) {
+                        "spacing" -> if (inPPr && !inPPrRPr && !inRunRPr) {
+                            directPPr = applyWordSpacingAttrs(parser, directPPr)
+                        } else if (inRunRPr) {
                             getWordAttr(parser, "val")?.toFloatOrNull()?.let {
                                 currentRunFmt = currentRunFmt.copy(letterSpacingSp = (it / TWIPS_PER_PT).coerceIn(-1f, 4f))
                             }
                         }
                         "ind" -> if (inPPr) {
-                            getWordAttr(parser, "left")?.toFloatOrNull()?.let {
-                                leftIndentDp = (it / TWIPS_PER_PT).coerceIn(0f, 120f)
-                            }
-                            getWordAttr(parser, "right")?.toFloatOrNull()?.let {
-                                rightIndentDp = (it / TWIPS_PER_PT).coerceIn(0f, 120f)
-                            }
-                            getWordAttr(parser, "firstLine")?.toFloatOrNull()?.let {
-                                firstLineIndentDp = (it / TWIPS_PER_PT).coerceIn(-48f, 64f)
-                            }
-                            getWordAttr(parser, "hanging")?.toFloatOrNull()?.let {
-                                firstLineIndentDp = -(it / TWIPS_PER_PT).coerceIn(0f, 48f)
-                            }
+                            directPPr = applyWordIndentAttrs(parser, directPPr)
                         }
-                        "bottom" -> if (inPPr && getWordAttr(parser, "val") != "none") {
-                            isDivider = true
+                        "bottom" -> if (inPPr && inPBdr) {
+                            val v = getWordAttr(parser, "val")?.lowercase(Locale.ROOT)
+                            if (!v.isNullOrBlank() && v != "none" && v != "nil") {
+                                isDivider = true
+                            }
                         }
                         "r" -> {
                             inRun = true
+                            inRunRPr = false
                             currentRunText.clear()
-                            currentRunFmt = defaultFormatForStyle(styleType, styleId, styleDefaults)
+                            currentRunFmt = resolveBaseRunFormat()
                         }
-                        "rPr" -> if (inRun) inRPr = true
-                        "b" -> if (inRPr) {
+                        "rPr" -> {
+                            if (inRun) inRunRPr = true
+                            else if (inPPr) inPPrRPr = true
+                        }
+                        "b" -> {
                             val v = getWordAttr(parser, "val")
-                            currentRunFmt = currentRunFmt.copy(isBold = v != "0" && v != "false")
+                            val bold = v != "0" && !v.equals("false", ignoreCase = true)
+                            if (inRunRPr) currentRunFmt = currentRunFmt.copy(isBold = bold)
+                            else if (inPPrRPr) {
+                                paragraphMarkRunStyle = paragraphMarkRunStyle.copy(isBold = bold)
+                                baseRunFormatCache = null
+                            }
                         }
-                        "i" -> if (inRPr) {
+                        "i" -> {
                             val v = getWordAttr(parser, "val")
-                            currentRunFmt = currentRunFmt.copy(isItalic = v != "0" && v != "false")
+                            val italic = v != "0" && !v.equals("false", ignoreCase = true)
+                            if (inRunRPr) currentRunFmt = currentRunFmt.copy(isItalic = italic)
+                            else if (inPPrRPr) {
+                                paragraphMarkRunStyle = paragraphMarkRunStyle.copy(isItalic = italic)
+                                baseRunFormatCache = null
+                            }
                         }
-                        "u" -> if (inRPr) {
+                        "u" -> {
                             val v = getWordAttr(parser, "val")
-                            currentRunFmt = currentRunFmt.copy(isUnderline = v != "none")
+                            val underline = v != "none"
+                            if (inRunRPr) currentRunFmt = currentRunFmt.copy(isUnderline = underline)
+                            else if (inPPrRPr) {
+                                paragraphMarkRunStyle = paragraphMarkRunStyle.copy(isUnderline = underline)
+                                baseRunFormatCache = null
+                            }
                         }
-                        "strike", "dstrike" -> if (inRPr) {
+                        "strike", "dstrike" -> {
                             val v = getWordAttr(parser, "val")
-                            currentRunFmt = currentRunFmt.copy(isStrikethrough = v != "0" && v != "false")
+                            val strike = v != "0" && !v.equals("false", ignoreCase = true)
+                            if (inRunRPr) currentRunFmt = currentRunFmt.copy(isStrikethrough = strike)
+                            else if (inPPrRPr) {
+                                paragraphMarkRunStyle = paragraphMarkRunStyle.copy(isStrikethrough = strike)
+                                baseRunFormatCache = null
+                            }
                         }
-                        "sz" -> if (inRPr) {
+                        "sz" -> {
                             getWordAttr(parser, "val")?.toFloatOrNull()?.let { halfPt ->
-                                currentRunFmt = currentRunFmt.copy(fontSizePt = (halfPt / 2f).coerceIn(8f, 48f))
+                                val szPt = (halfPt / 2f).coerceIn(6f, 72f)
+                                if (inRunRPr) currentRunFmt = currentRunFmt.copy(fontSizePt = szPt)
+                                else if (inPPrRPr) {
+                                    paragraphMarkRunStyle = paragraphMarkRunStyle.copy(fontSizePt = szPt)
+                                    baseRunFormatCache = null
+                                }
                             }
                         }
-                        "rFonts" -> if (inRPr) {
-                            val rawFont = getWordAttr(parser, "ascii") ?: getWordAttr(parser, "hAnsi")
-                            if (!rawFont.isNullOrBlank()) {
-                                currentRunFmt = currentRunFmt.copy(fontFamily = mapImportedFontFamily(rawFont))
+                        "rFonts" -> {
+                            val mapped = resolveWordRunFont(parser, themeFonts)
+                            if (mapped != null) {
+                                if (inRunRPr) currentRunFmt = currentRunFmt.copy(fontFamily = mapped)
+                                else if (inPPrRPr) {
+                                    paragraphMarkRunStyle = paragraphMarkRunStyle.copy(fontFamily = mapped)
+                                    baseRunFormatCache = null
+                                }
                             }
                         }
-                        "color" -> if (inRPr) {
-                            parseHexColor(getWordAttr(parser, "val"))?.let {
-                                currentRunFmt = currentRunFmt.copy(textColorArgb = it)
+                        "color" -> {
+                            parseHexColor(getWordAttr(parser, "val"))?.let { colorArgb ->
+                                if (inRunRPr) currentRunFmt = currentRunFmt.copy(textColorArgb = colorArgb)
+                                else if (inPPrRPr) {
+                                    paragraphMarkRunStyle = paragraphMarkRunStyle.copy(textColorArgb = colorArgb)
+                                    baseRunFormatCache = null
+                                }
                             }
                         }
-                        "highlight" -> if (inRPr) {
+                        "highlight" -> if (inRunRPr) {
                             wordHighlightNameToArgb(getWordAttr(parser, "val"))?.let {
                                 currentRunFmt = currentRunFmt.copy(highlightColorArgb = it)
                             }
                         }
-                        "shd" -> if (inRPr) {
+                        "shd" -> if (inRunRPr) {
                             parseHexColor(getWordAttr(parser, "fill"))?.let {
                                 currentRunFmt = currentRunFmt.copy(highlightColorArgb = it)
                             }
                         }
-                        "vertAlign" -> if (inRPr) {
+                        "vertAlign" -> if (inRunRPr) {
                             when (getWordAttr(parser, "val")?.lowercase(Locale.ROOT)) {
                                 "superscript" -> currentRunFmt = currentRunFmt.copy(script = TextScript.SUPERSCRIPT)
                                 "subscript" -> currentRunFmt = currentRunFmt.copy(script = TextScript.SUBSCRIPT)
@@ -1293,55 +1903,15 @@ class DocxService(private val context: Context) {
                             }
                         }
                         "drawing" -> if (inRun) {
-                            inDrawing = true
-                            drawingEmbedRelId = null
-                            drawingCxEmu = 0L
-                            drawingCyEmu = 0L
-                            drawingWrapMode = ImageWrapMode.IN_LINE
-                            drawingBehindDoc = false
-                            drawingWrapMarginDp = 12f
-                            drawingOffsetXFraction = 0.08f
-                            drawingOffsetYDp = 24f
-                            inPositionH = false
-                            inPositionV = false
-                        }
-                        "anchor" -> if (inDrawing) {
-                            drawingBehindDoc = parser.getAttributeValue(null, "behindDoc") == "1"
-                            drawingWrapMode = if (drawingBehindDoc) ImageWrapMode.BEHIND else ImageWrapMode.IN_FRONT
-                            parser.getAttributeValue(null, "distT")?.toLongOrNull()?.let { dist ->
-                                drawingWrapMarginDp = (dist.toFloat() / EMUS_PER_DP.toFloat()).coerceIn(0f, 36f)
+                            val anchor = parseDrawingElement(
+                                parser = parser,
+                                extractedMediaPaths = extractedMediaPaths,
+                                paragraphAlignment = resolveCurrentAlignment(),
+                                anchorParagraphYOnPagePt = anchorParagraphYOnPagePt
+                            )
+                            if (anchor != null) {
+                                outputBlocks.add(buildImportedImageBlock(anchor, pageSetup))
                             }
-                        }
-                        "positionH" -> if (inDrawing) inPositionH = true
-                        "positionV" -> if (inDrawing) inPositionV = true
-                        "posOffset" -> if (inDrawing) {
-                            val rawOffset = runCatching { parser.nextText().trim().toLongOrNull() }.getOrNull()
-                            if (rawOffset != null) {
-                                if (inPositionH) {
-                                    drawingOffsetXFraction = (rawOffset.toFloat() / 3600000f).coerceIn(0f, 1f)
-                                } else if (inPositionV) {
-                                    drawingOffsetYDp = (rawOffset.toFloat() / EMUS_PER_DP.toFloat()).coerceIn(0f, 480f)
-                                }
-                            }
-                        }
-                        "inline" -> if (inDrawing) {
-                            drawingWrapMode = ImageWrapMode.IN_LINE
-                        }
-                        "wrapSquare" -> if (inDrawing) drawingWrapMode = ImageWrapMode.SQUARE
-                        "wrapTight", "wrapThrough" -> if (inDrawing) drawingWrapMode = ImageWrapMode.TIGHT
-                        "wrapNone" -> if (inDrawing) {
-                            drawingWrapMode = if (drawingBehindDoc) ImageWrapMode.BEHIND else ImageWrapMode.IN_FRONT
-                        }
-                        "extent" -> if (inDrawing && drawingCxEmu == 0L) {
-                            drawingCxEmu = parser.getAttributeValue(null, "cx")?.toLongOrNull() ?: 0L
-                            drawingCyEmu = parser.getAttributeValue(null, "cy")?.toLongOrNull() ?: 0L
-                        }
-                        "blip" -> if (inDrawing) {
-                            drawingEmbedRelId = parser.getAttributeValue(NS_R, "embed")
-                                ?: parser.getAttributeValue(null, "r:embed")
-                                ?: (0 until parser.attributeCount).firstOrNull {
-                                    localName(parser.getAttributeName(it)) == "embed"
-                                }?.let { parser.getAttributeValue(it) }
                         }
                         "chart", "relIds", "oleObject", "oMath", "oMathPara", "footnoteReference", "endnoteReference", "txbxContent" -> {
                             warnings.add("El documento contiene elementos avanzados de Word (gráficos, ecuaciones, cuadros de texto o notas al pie) que podrían perderse o simplificarse al exportar.")
@@ -1349,45 +1919,35 @@ class DocxService(private val context: Context) {
                     }
                 }
                 XmlPullParser.END_TAG -> {
-                    when (localName(parser.name)) {
-                        "pPr" -> inPPr = false
-                        "numPr" -> {
-                            val nId = parsedNumId
-                            if (nId != null) {
-                                listType = numberingMap[nId to indentLevel]
-                                    ?: numberingMap[nId to 0]
-                                    ?: ListStyleType.BULLET
-                            }
+                    val tag = localName(parser.name)
+                    if (tag == "Fallback" && mcFallbackDepth > 0) {
+                        mcFallbackDepth--
+                        event = parser.next()
+                        continue
+                    }
+                    if (mcFallbackDepth > 0) {
+                        event = parser.next()
+                        continue
+                    }
+                    when (tag) {
+                        "pPr" -> {
+                            inPPr = false
+                            inPBdr = false
+                            inPPrRPr = false
                             inNumPr = false
                         }
-                        "rPr" -> inRPr = false
-                        "positionH" -> inPositionH = false
-                        "positionV" -> inPositionV = false
-                        "drawing" -> {
-                            val relId = drawingEmbedRelId
-                            val localPath = relId?.let { extractedMediaPaths[it] }
-                            if (localPath != null) {
-                                outputBlocks.add(
-                                    buildImportedImageBlock(
-                                        localPath = localPath,
-                                        cxEmu = drawingCxEmu,
-                                        cyEmu = drawingCyEmu,
-                                        wrapMode = drawingWrapMode,
-                                        alignment = alignment,
-                                        wrapMarginDp = drawingWrapMarginDp,
-                                        offsetXFraction = drawingOffsetXFraction,
-                                        offsetYDp = drawingOffsetYDp
-                                    )
-                                )
-                            }
-                            inDrawing = false
+                        "pBdr" -> inPBdr = false
+                        "numPr" -> inNumPr = false
+                        "rPr" -> {
+                            if (inRunRPr) inRunRPr = false
+                            if (inPPrRPr) inPPrRPr = false
                         }
                         "r" -> {
                             if (currentRunText.isNotEmpty()) {
                                 runs.add(TextRun(text = currentRunText.toString(), format = currentRunFmt))
                             }
                             inRun = false
-                            inRPr = false
+                            inRunRPr = false
                         }
                     }
                 }
@@ -1402,10 +1962,31 @@ class DocxService(private val context: Context) {
             return listOf(PageBreakBlock())
         }
 
+        val inheritedPPr = stylesCatalog.resolveParagraphStyle(styleId)
+        val effectivePPr = directPPr.mergeOver(inheritedPPr)
+        val alignment = effectivePPr.alignment ?: TextAlignment.LEFT
+        val indentLevel = (effectivePPr.ilvl ?: 0).coerceIn(0, 4)
+        val resolvedNumId = effectivePPr.numId?.takeIf { it != "0" }
+        val listType = if (resolvedNumId != null) {
+            numberingMap[resolvedNumId to indentLevel]
+                ?: numberingMap[resolvedNumId to 0]
+                ?: ListStyleType.BULLET
+        } else {
+            ListStyleType.NONE
+        }
+        val baseFmt = resolveBaseRunFormat()
+        val primaryFontSizePt = runs.firstOrNull()?.format?.fontSizePt ?: baseFmt.fontSizePt
+        val spaceBeforeDp = effectivePPr.spaceBeforeDp ?: 0f
+        val spaceAfterDp = effectivePPr.spaceAfterDp ?: 0f
+        val lineSpacing = effectivePPr.resolveLineSpacing(fontSizePt = primaryFontSizePt, fallback = 1.15f)
+        val leftIndentDp = effectivePPr.leftIndentDp ?: 0f
+        val rightIndentDp = effectivePPr.rightIndentDp ?: 0f
+        val firstLineIndentDp = effectivePPr.firstLineIndentDp ?: 0f
+
         val finalBlocks = mutableListOf<DocumentBlock>()
         if (runs.isNotEmpty() || outputBlocks.isEmpty()) {
             val safeRuns = runs.ifEmpty {
-                listOf(TextRun("", defaultFormatForStyle(styleType, styleId, styleDefaults)))
+                listOf(TextRun("", baseFmt))
             }
             val isStandardWordListHanging = listType != ListStyleType.NONE &&
                 firstLineIndentDp < 0f &&
@@ -1735,7 +2316,7 @@ class DocxService(private val context: Context) {
         )
     }
 
-    private fun parseSectionPropertiesElement(parser: XmlPullParser): PageSetup {
+    private fun parseSectionPropertiesElement(parser: XmlPullParser): ParsedSectionProperties {
         var pageSize = PageSizePreset.A4
         var orientation = PageOrientation.PORTRAIT
         var marginPreset = MarginPreset.NORMAL
@@ -1743,6 +2324,8 @@ class DocxService(private val context: Context) {
         var rightCm: Float? = null
         var topCm: Float? = null
         var bottomCm: Float? = null
+        var defaultHeaderRelId: String? = null
+        var firstHeaderRelId: String? = null
 
         val startDepth = parser.depth
         var event = parser.next()
@@ -1752,6 +2335,20 @@ class DocxService(private val context: Context) {
             }
             if (event == XmlPullParser.START_TAG) {
                 when (localName(parser.name)) {
+                    "headerReference" -> {
+                        val hType = getWordAttr(parser, "type")?.lowercase(Locale.ROOT)
+                        val relId = parser.getAttributeValue(NS_R, "id")
+                            ?: parser.getAttributeValue(null, "r:id")
+                            ?: (0 until parser.attributeCount).firstOrNull {
+                                localName(parser.getAttributeName(it)) == "id"
+                            }?.let { parser.getAttributeValue(it) }
+                        if (!relId.isNullOrBlank()) {
+                            if (firstHeaderRelId == null) firstHeaderRelId = relId
+                            if (hType == null || hType == "default") {
+                                defaultHeaderRelId = relId
+                            }
+                        }
+                    }
                     "pgSz" -> {
                         val wPt = (getWordAttr(parser, "w")?.toFloatOrNull() ?: 11906f) / TWIPS_PER_PT
                         val hPt = (getWordAttr(parser, "h")?.toFloatOrNull() ?: 16838f) / TWIPS_PER_PT
@@ -1781,52 +2378,66 @@ class DocxService(private val context: Context) {
         if (leftCm != null && topCm != null) {
             marginPreset = when {
                 leftCm <= 1.6f && topCm <= 1.6f -> MarginPreset.NARROW
+                abs(leftCm - 2.54f) <= 0.25f && abs(topCm - 2.54f) <= 0.25f -> MarginPreset.APA_ONE_INCH
                 leftCm >= 4.2f -> MarginPreset.WIDE
                 else -> MarginPreset.NORMAL
             }
         }
 
-        return PageSetup(
+        val pageWidthCm = pageSize.effectiveWidthCm(orientation).coerceAtLeast(10f)
+        val presetScale = if (marginPreset == MarginPreset.APA_ONE_INCH) 1.0f else pageSize.marginScaleFactor
+        val expectedH = marginPreset.horizontalCm * presetScale
+        val expectedV = marginPreset.verticalCm * presetScale
+        val hasCustomMargins = (leftCm != null && abs(leftCm - expectedH) > 0.15f) ||
+            (rightCm != null && abs(rightCm - expectedH) > 0.15f) ||
+            (topCm != null && abs(topCm - expectedV) > 0.15f) ||
+            (bottomCm != null && abs(bottomCm - expectedV) > 0.15f)
+
+        val setup = PageSetup(
             pageSize = pageSize,
             orientation = orientation,
-            marginPreset = marginPreset
+            marginPreset = marginPreset,
+            leftMarginDp = if (hasCustomMargins) leftCm?.let { ((it / pageWidthCm) * 360f).coerceIn(8f, 110f) } else null,
+            rightMarginDp = if (hasCustomMargins) rightCm?.let { ((it / pageWidthCm) * 360f).coerceIn(8f, 110f) } else null,
+            topMarginDp = if (hasCustomMargins) topCm?.let { ((it / pageWidthCm) * 360f).coerceIn(8f, 110f) } else null,
+            bottomMarginDp = if (hasCustomMargins) bottomCm?.let { ((it / pageWidthCm) * 360f).coerceIn(8f, 110f) } else null
+        )
+
+        return ParsedSectionProperties(
+            pageSetup = setup,
+            defaultHeaderRelId = defaultHeaderRelId ?: firstHeaderRelId
         )
     }
 
     private fun buildImportedImageBlock(
-        localPath: String,
-        cxEmu: Long,
-        cyEmu: Long,
-        wrapMode: ImageWrapMode,
-        alignment: TextAlignment,
-        wrapMarginDp: Float = 12f,
-        offsetXFraction: Float = 0.08f,
-        offsetYDp: Float = 24f
+        anchor: PendingDrawingAnchor,
+        pageSetup: PageSetup
     ): ImageBlock {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(localPath, bounds)
+        BitmapFactory.decodeFile(anchor.localPath, bounds)
         val natW = bounds.outWidth.takeIf { it > 0 } ?: 800
         val natH = bounds.outHeight.takeIf { it > 0 } ?: 600
-        val aspect = (natW.toFloat() / natH.toFloat()).coerceIn(0.25f, 4.0f)
 
-        val rawWDp = if (cxEmu > 0L) (cxEmu.toFloat() / EMUS_PER_DP.toFloat()) else 200f
-        val rawHDp = if (cyEmu > 0L) (cyEmu.toFloat() / EMUS_PER_DP.toFloat()) else (rawWDp / aspect)
-        val clampedW = rawWDp.coerceIn(80f, 320f)
-        val clampedH = rawHDp.coerceIn(60f, 360f)
+        val geometry = DocxAnchorPositionResolver.resolveGeometry(
+            anchor = anchor,
+            pageSetup = pageSetup,
+            naturalWidthPx = natW,
+            naturalHeightPx = natH
+        )
 
         return ImageBlock(
-            localFilePath = localPath,
+            localFilePath = anchor.localPath,
             naturalWidthPx = natW,
             naturalHeightPx = natH,
-            widthDp = clampedW,
-            heightDp = clampedH,
+            widthDp = geometry.widthDp,
+            heightDp = geometry.heightDp,
             lockAspectRatio = true,
-            wrapMode = wrapMode,
-            alignment = alignment,
-            offsetXFraction = offsetXFraction.coerceIn(0f, 1f),
-            offsetYDp = offsetYDp.coerceIn(0f, 480f),
-            wrapMarginDp = wrapMarginDp.coerceIn(0f, 36f),
-            opacity = if (wrapMode == ImageWrapMode.BEHIND) 0.45f else 1.0f
+            wrapMode = anchor.wrapMode,
+            alignment = geometry.alignment,
+            offsetXFraction = geometry.offsetXFraction,
+            offsetYDp = geometry.offsetYDp,
+            wrapMarginDp = anchor.wrapMarginDp.coerceIn(0f, 36f),
+            opacity = anchor.opacity.coerceIn(0.08f, 1.0f)
         )
     }
 
@@ -1891,8 +2502,7 @@ class DocxService(private val context: Context) {
 
     private fun defaultFormatForStyle(
         styleType: ParagraphStyleType,
-        styleId: String?,
-        styleDefaults: Map<String, TextStyleFormat>
+        inheritedRunStyle: PartialRunStyle
     ): TextStyleFormat {
         val base = when (styleType) {
             ParagraphStyleType.HEADING_1 -> TextStyleFormat(fontSizePt = 19f, isBold = true, textColorArgb = 0xFF1F497DL)
@@ -1904,31 +2514,11 @@ class DocxService(private val context: Context) {
             ParagraphStyleType.QUOTE -> TextStyleFormat(fontSizePt = 12f, isItalic = true, textColorArgb = 0xFF3F4B5BL)
             ParagraphStyleType.NORMAL -> TextStyleFormat()
         }
-        val override = styleId?.let { styleDefaults[it] } ?: return base
-        return base.copy(
-            isBold = base.isBold || override.isBold,
-            isItalic = base.isItalic || override.isItalic,
-            fontSizePt = if (override.fontSizePt != 12f) override.fontSizePt else base.fontSizePt,
-            textColorArgb = if (override.textColorArgb != 0xFF1A1C20L) override.textColorArgb else base.textColorArgb
-        )
+        return inheritedRunStyle.applyTo(base)
     }
 
-    private fun mapImportedFontFamily(rawFont: String): String {
-        val norm = rawFont.lowercase(Locale.ROOT)
-        return when {
-            norm.contains("mono") || norm.contains("courier") || norm.contains("consolas") || norm.contains("jetbrains") -> DocumentFonts.MONO
-            norm.contains("lora") -> DocumentFonts.LORA
-            norm.contains("cambria sans") -> DocumentFonts.CAMBRIA_SANS
-            norm.contains("dune") -> DocumentFonts.DUNE_RISE
-            norm.contains("times") -> DocumentFonts.TIMES
-            norm.contains("arial narrow") -> DocumentFonts.ARIAL_NARROW
-            norm.contains("arial black") -> DocumentFonts.ARIAL_BLACK
-            norm.contains("arial") -> DocumentFonts.ARIAL
-            norm.contains("serif") || norm.contains("times") || norm.contains("georgia") || norm.contains("garamond") || norm.contains("merriweather") -> DocumentFonts.MERRIWEATHER
-            norm.contains("inter") || norm.contains("arial") || norm.contains("helvetica") || norm.contains("roboto") -> DocumentFonts.INTER
-            else -> DocumentFonts.CALIBRI
-        }
-    }
+    private fun mapImportedFontFamily(rawFont: String): String =
+        DocxFontMapper.mapImportedFontFamily(rawFont)
 
     private fun parseHexColor(raw: String?): Long? {
         if (raw.isNullOrBlank() || raw.equals("auto", ignoreCase = true)) return null

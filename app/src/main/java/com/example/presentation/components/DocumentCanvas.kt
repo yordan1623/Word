@@ -95,6 +95,7 @@ import com.example.domain.model.ListStyleType
 import com.example.domain.model.PageBreakBlock
 import com.example.domain.model.PageNumberPosition
 import com.example.domain.model.PageOrientation
+import com.example.domain.model.PageSetup
 import com.example.domain.model.ParagraphBlock
 import com.example.domain.model.ParagraphStyleType
 import com.example.domain.model.SearchMatch
@@ -325,11 +326,14 @@ fun DocumentCanvas(
             else -> (scaledPageWidth / setup.pageSize.effectiveAspectRatio(setup.orientation)).coerceAtLeast(280.dp)
         }
 
+        val horizontalScrollOffsetPx by remember(hScrollState, needsHorizontalScroll) {
+            derivedStateOf { if (needsHorizontalScroll) hScrollState.value.toFloat() else 0f }
+        }
         val rulerGeometry = with(density) {
             val viewportWidthPx = viewportWidth.toPx()
             val pageWidthPx = scaledPageWidth.toPx()
             val pageLeftPx = if (needsHorizontalScroll) {
-                12.dp.toPx() - hScrollState.value.toFloat()
+                12.dp.toPx() - horizontalScrollOffsetPx
             } else {
                 ((viewportWidthPx - pageWidthPx) / 2f).coerceAtLeast(10.dp.toPx())
             }
@@ -346,6 +350,9 @@ fun DocumentCanvas(
 
         val listNumberMap = remember(uiState.document.blocks) {
             computeNumberedListIndices(uiState.document.blocks)
+        }
+        val documentHasContent = remember(uiState.document.blocks) {
+            uiState.document.hasAnyContent()
         }
 
         fun commitAndClearDrag(handle: RulerDragHandle) {
@@ -523,6 +530,8 @@ fun DocumentCanvas(
                             ) { page ->
                                 DocumentPageSheet(
                                     page = page,
+                                    documentHasContent = documentHasContent,
+                                    pageSetup = setup,
                                     viewMode = uiState.viewMode,
                                     showPageNumbers = setup.showPageNumbers,
                                     pageNumberPosition = setup.pageNumberPosition,
@@ -622,6 +631,8 @@ fun DocumentCanvas(
 @Composable
 private fun DocumentPageSheet(
     page: DocumentPage,
+    documentHasContent: Boolean,
+    pageSetup: PageSetup,
     viewMode: ViewLayoutMode,
     showPageNumbers: Boolean,
     pageNumberPosition: PageNumberPosition,
@@ -653,8 +664,11 @@ private fun DocumentPageSheet(
     val density = LocalDensity.current
     val safeZoom = zoomScale.coerceAtLeast(0.4f)
     val pageWidthUnscaledDp = (pageWidthDp.value / safeZoom).coerceAtLeast(220f)
+    val minPageHeightUnscaledDp = (minPageHeightDp.value / safeZoom).coerceAtLeast(280f)
     val leftMarginUnscaledDp = (leftMarginDp.value / safeZoom).coerceAtLeast(0f)
     val rightMarginUnscaledDp = (rightMarginDp.value / safeZoom).coerceAtLeast(0f)
+    val topMarginUnscaledDp = (topMarginDp.value / safeZoom).coerceAtLeast(0f)
+    val bottomMarginUnscaledDp = (bottomMarginDp.value / safeZoom).coerceAtLeast(0f)
     val printableWidthUnscaledDp = ParagraphLayoutEngine.calculateAvailableWidth(
         pageWidth = pageWidthUnscaledDp,
         leftMargin = leftMarginUnscaledDp,
@@ -674,6 +688,49 @@ private fun DocumentPageSheet(
     val behindImages = floatingImages.filter { it.wrapMode == ImageWrapMode.BEHIND }
     val foregroundFloatingImages = floatingImages.filter { it.wrapMode != ImageWrapMode.BEHIND }
     val wrappingImages = floatingImages.filter { it.wrapMode.wrapsAdjacentText }
+    val firstParagraphIdOnPage = remember(page.blocks) {
+        page.blocks.filterIsInstance<ParagraphBlock>().firstOrNull()?.id
+    }
+
+    fun resolveBehindImageCanvasPlacement(img: ImageBlock): BehindImageCanvasPlacement {
+        val exceedsPage = img.widthDp > pageWidthUnscaledDp || img.heightDp > minPageHeightUnscaledDp
+        val fitScale = if (exceedsPage) {
+            minOf(
+                pageWidthUnscaledDp / img.widthDp.coerceAtLeast(1f),
+                minPageHeightUnscaledDp / img.heightDp.coerceAtLeast(1f)
+            ).coerceIn(0.1f, 1f)
+        } else {
+            1f
+        }
+        val displayW = img.widthDp * fitScale
+        val displayH = img.heightDp * fitScale
+        val xDp = if (displayW > printableWidthUnscaledDp) {
+            val fullPageSlackX = (pageWidthUnscaledDp - displayW).coerceAtLeast(0f)
+            -leftMarginUnscaledDp + (img.offsetXFraction.coerceIn(0f, 1f) * fullPageSlackX)
+        } else {
+            val slackX = (printableWidthUnscaledDp - displayW).coerceAtLeast(0f)
+            img.offsetXFraction.coerceIn(0f, 1f) * slackX
+        }
+        val yDp = when {
+            img.offsetYDp < 0f -> {
+                val topRatio = (img.offsetYDp / pageSetup.resolvedTopMarginPt.coerceAtLeast(1f)).coerceIn(-1f, 0f)
+                topRatio * topMarginUnscaledDp
+            }
+            exceedsPage || (img.offsetYDp + displayH > printableHeightUnscaledDp + bottomMarginUnscaledDp) -> {
+                val pageScaleY = minPageHeightUnscaledDp / pageSetup.effectiveHeightPt.coerceAtLeast(1f)
+                val mappedY = ((img.offsetYDp + pageSetup.resolvedTopMarginPt) * pageScaleY) - topMarginUnscaledDp
+                val maxBottomY = (minPageHeightUnscaledDp - topMarginUnscaledDp - displayH).coerceAtLeast(-topMarginUnscaledDp)
+                mappedY.coerceIn(-topMarginUnscaledDp, maxBottomY)
+            }
+            else -> img.offsetYDp
+        }
+        return BehindImageCanvasPlacement(
+            displayWidthDp = displayW,
+            displayHeightDp = displayH,
+            xDp = xDp,
+            yDp = yDp
+        )
+    }
 
     Surface(
         color = pageBackgroundColor,
@@ -706,11 +763,14 @@ private fun DocumentPageSheet(
         ) {
             // LAYER 1: Behind-Text Images (watermarks & background art rendered underneath paragraphs)
             behindImages.forEach { img ->
-                val slackX = (printableWidthUnscaledDp - img.widthDp).coerceAtLeast(0f)
-                val xPx = with(density) { ((img.offsetXFraction * slackX) * zoomScale).dp.roundToPx() }
-                val yPx = with(density) { (img.offsetYDp * zoomScale).dp.roundToPx() }
+                val placement = resolveBehindImageCanvasPlacement(img)
+                val xPx = with(density) { (placement.xDp * zoomScale).dp.roundToPx() }
+                val yPx = with(density) { (placement.yDp * zoomScale).dp.roundToPx() }
                 DocumentImageVisual(
-                    image = img,
+                    image = img.copy(
+                        widthDp = placement.displayWidthDp,
+                        heightDp = placement.displayHeightDp
+                    ),
                     zoomScale = zoomScale,
                     modifier = Modifier
                         .offset { IntOffset(xPx, yPx) }
@@ -786,6 +846,9 @@ private fun DocumentPageSheet(
                             )
 
                             val isBlockSelected = activeSelection.blockId == block.id && activeSelection.cellId == null
+                            val showEmptyPlaceholder = !documentHasContent &&
+                                page.pageNumber == 1 &&
+                                block.id == firstParagraphIdOnPage
                             ParagraphBlockEditor(
                                 paragraph = effectiveParagraph,
                                 zoomScale = zoomScale,
@@ -796,6 +859,7 @@ private fun DocumentPageSheet(
                                 listIndex = listNumberMap[block.id],
                                 searchMatches = blockMatches,
                                 isSelectedBlock = isBlockSelected,
+                                showEmptyPlaceholder = showEmptyPlaceholder,
                                 isTocJumpHighlighted = highlightedBlockId == block.id,
                                 highlightEpoch = highlightEpoch,
                                 programmaticSelectionRange = if (isBlockSelected) {
@@ -909,23 +973,26 @@ private fun DocumentPageSheet(
                     }
                 }
 
-                // Interactive bottom whitespace tap target: deselects active image/table/TOC first, or appends a fresh paragraph
-                Spacer(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(64.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {
-                                if (hasSelectedImage || hasSelectedTable || hasSelectedToc) {
-                                    onDismissFloatingSelection()
-                                } else {
-                                    callbacks.onAppendEmptyParagraph()
+                // Interactive bottom whitespace tap target only for brand-new empty documents;
+                // never reserve extra phantom vertical space in documents that already have content.
+                if (!documentHasContent) {
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(64.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    if (hasSelectedImage || hasSelectedTable || hasSelectedToc) {
+                                        onDismissFloatingSelection()
+                                    } else {
+                                        callbacks.onAppendEmptyParagraph()
+                                    }
                                 }
-                            }
-                        )
-                )
+                            )
+                    )
+                }
 
                 // Subtle Print Layout page footer indicator
                 val showBottomPageNum = (viewMode == ViewLayoutMode.PRINT_LAYOUT && page.totalPages > 1 &&
@@ -971,18 +1038,21 @@ private fun DocumentPageSheet(
             // Behind-Text interactive controls overlay: allows selecting & dragging Behind images even under dense text
             behindImages.forEach { img ->
                 val sourceBlock = page.blocks.filterIsInstance<ImageBlock>().firstOrNull { it.id == img.id } ?: img
-                val slackX = (printableWidthUnscaledDp - img.widthDp).coerceAtLeast(0f)
+                val placement = resolveBehindImageCanvasPlacement(img)
                 val isSelected = activeSelection.blockId == img.id
                 if (isSelected) {
                     val padPx = with(density) { IMAGE_HANDLE_PAD_DP.roundToPx() }
-                    val xPx = with(density) { ((img.offsetXFraction * slackX) * zoomScale).dp.roundToPx() } - padPx
-                    val yPx = with(density) { (img.offsetYDp * zoomScale).dp.roundToPx() } - padPx
+                    val xPx = with(density) { (placement.xDp * zoomScale).dp.roundToPx() } - padPx
+                    val yPx = with(density) { (placement.yDp * zoomScale).dp.roundToPx() } - padPx
                     InteractiveImageFrame(
-                        image = sourceBlock,
+                        image = sourceBlock.copy(
+                            widthDp = placement.displayWidthDp,
+                            heightDp = placement.displayHeightDp
+                        ),
                         isSelected = true,
                         zoomScale = zoomScale,
-                        maxContentWidthDp = printableWidthUnscaledDp,
-                        maxContentHeightDp = printableHeightUnscaledDp,
+                        maxContentWidthDp = pageWidthUnscaledDp,
+                        maxContentHeightDp = minPageHeightUnscaledDp,
                         renderBitmap = false,
                         onSelect = { callbacks.imageCallbacks.onSelectImage(img.id) },
                         onLiveGeometryChange = { liveImagePreview = it },
@@ -992,13 +1062,17 @@ private fun DocumentPageSheet(
                         modifier = Modifier.offset { IntOffset(xPx, yPx) }
                     )
                 } else {
-                    val xPx = with(density) { ((img.offsetXFraction * slackX) * zoomScale).dp.roundToPx() }
-                    val yPx = with(density) { (img.offsetYDp * zoomScale).dp.roundToPx() }
+                    val rawXPx = with(density) { (placement.xDp * zoomScale).dp.roundToPx() }
+                    val rawYPx = with(density) { (placement.yDp * zoomScale).dp.roundToPx() }
+                    val maxPillXPx = with(density) { ((printableWidthUnscaledDp - 42f).coerceAtLeast(0f) * zoomScale).dp.roundToPx() }
+                    val maxPillYPx = with(density) { ((printableHeightUnscaledDp - 24f).coerceAtLeast(0f) * zoomScale).dp.roundToPx() }
+                    val pillXPx = rawXPx.coerceIn(0, maxPillXPx)
+                    val pillYPx = rawYPx.coerceIn(0, maxPillYPx)
                     Surface(
                         color = Color(0x99183B73),
                         shape = RoundedCornerShape(6.dp),
                         modifier = Modifier
-                            .offset { IntOffset(xPx, yPx) }
+                            .offset { IntOffset(pillXPx, pillYPx) }
                             .clickable { callbacks.imageCallbacks.onSelectImage(img.id) }
                             .testTag("select_behind_image_${img.id}")
                     ) {
@@ -1016,6 +1090,13 @@ private fun DocumentPageSheet(
     }
 }
 
+private data class BehindImageCanvasPlacement(
+    val displayWidthDp: Float,
+    val displayHeightDp: Float,
+    val xDp: Float,
+    val yDp: Float
+)
+
 @Composable
 private fun ParagraphBlockEditor(
     paragraph: ParagraphBlock,
@@ -1027,6 +1108,7 @@ private fun ParagraphBlockEditor(
     listIndex: Int?,
     searchMatches: List<SearchMatch>,
     isSelectedBlock: Boolean,
+    showEmptyPlaceholder: Boolean = false,
     isTocJumpHighlighted: Boolean = false,
     highlightEpoch: Long = 0L,
     programmaticSelectionRange: TextRange?,
@@ -1299,7 +1381,7 @@ private fun ParagraphBlockEditor(
                             }
                         }
                 ) {
-                    if (plainText.isEmpty()) {
+                    if (plainText.isEmpty() && showEmptyPlaceholder) {
                         Text(
                             text = if (paragraph.styleType == ParagraphStyleType.HEADING_1) {
                                 "Escribe un título..."
